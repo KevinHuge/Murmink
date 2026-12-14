@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Murmink
+Comment=Dictate and edit text
+Comment[zh_CN]=听写与文字整理
+Exec=voice-input
+Icon=voice-input
+Terminal=false
+Categories=Utility;Accessibility;

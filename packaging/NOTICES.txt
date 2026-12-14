@@ -1,0 +1,17 @@
+Murmink — development preview
+Project license: MIT (see LICENSE).
+The packages contain no downloaded model weights, user settings, audio or API credentials.
+
+Core components
+Tauri and its plugins: https://github.com/tauri-apps (MIT or Apache-2.0)
+React: https://github.com/facebook/react (MIT)
+Radix Primitives: https://github.com/radix-ui/primitives (MIT)
+Lucide: https://lucide.dev/license (ISC and MIT)
+sherpa-onnx: https://github.com/k2-fsa/sherpa-onnx (Apache-2.0)
+ONNX Runtime: https://github.com/microsoft/onnxruntime (MIT)
+pinyin (Rust crate): https://github.com/mozillazg/rust-pinyin (MIT)
+
+The source distribution lists resolved Rust and JavaScript dependencies in
+Cargo.lock and pnpm-lock.yaml. This inventory is preliminary. Before distributing
+a binary release, review third-party licenses and attribution requirements for the
+statically linked native runtime as well as application dependencies.

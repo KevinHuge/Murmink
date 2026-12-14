@@ -1,0 +1,35 @@
+{
+  "name": "murmink",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "cargo test --workspace",
+    "test:ui": "node scripts/test-ui.mjs",
+    "package:desktop": "node scripts/build.mjs --release --package",
+    "desktop": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "@radix-ui/react-select": "^2.4.4",
+    "@radix-ui/react-switch": "^1",
+    "@tauri-apps/api": "^2",
+    "i18next": "^25",
+    "lucide-react": "^0.577.0",
+    "react": "^19",
+    "react-dom": "^19",
+    "react-i18next": "^16"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@tailwindcss/vite": "^4",
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^5",
+    "prettier": "^3",
+    "tailwindcss": "^4",
+    "typescript": "^5.9",
+    "vite": "^7"
+  }
+}

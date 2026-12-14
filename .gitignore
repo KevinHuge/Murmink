@@ -1,0 +1,11 @@
+/target/
+/.local/
+/dist/
+node_modules/
+.DS_Store
+*.log
+*.tsbuildinfo
+*.env
+/gen/
+
+/desktop/gen/

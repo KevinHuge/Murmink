@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/voice", "desktop"]
+resolver = "2"
+[profile.dev]
+debug = 0
+[profile.release]
+strip = true

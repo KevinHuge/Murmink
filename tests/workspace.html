@@ -1,0 +1,322 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>
+      window.addEventListener("error", (event) =>
+        document.body.append(
+          event.message + " " + event.filename + ":" + event.lineno,
+        ),
+      );
+      window.addEventListener("unhandledrejection", (event) =>
+        document.body.append(String(event.reason)),
+      );
+    </script>
+    <script type="module">
+      import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+      mockWindows(location.search ? "hud" : "main");
+      const status = {
+        qwen: false,
+        qwenLarge: true,
+        os: "macos",
+        hotkey: true,
+        ready: true,
+        warmError: "",
+        wayland: false,
+        permissions: [true, 1],
+        state: { phase: "idle", message: "" },
+        defaultPrompts: ["保留语义。", "Edit the dictation."],
+        config: {
+          engine: "apple",
+          device: "",
+          shortcut: "Ctrl+Alt+Space",
+          autoInsert: true,
+          hold: false,
+          keepHistory: false,
+          historyDays: 7,
+          fallbackApple: true,
+          customPath: "",
+          connections: [
+            {
+              id: "speech",
+              name: "Speech",
+              protocol: "transcription",
+              model: "audio-1",
+              baseUrl: "https://example.test/v1",
+            },
+            {
+              id: "writer",
+              name: "Writing",
+              protocol: "openai",
+              model: "text-1",
+              baseUrl: "https://example.test/v1",
+            },
+          ],
+          speechId: "",
+          writeId: "",
+          shareTerms: false,
+          prompt: "",
+          dictionary: "",
+          timeout: 15,
+          unloadMinutes: 15,
+          uiLang: "zh",
+          theme: "dawn",
+        },
+      };
+      window.savedConfig = () => status.config;
+      window.saves = 0;
+      import { emit } from "@tauri-apps/api/event";
+      window.updated = async () => {
+        window.latest = { characters: 144, durationMs: 40000, sessions: 3 };
+        await emit("usage-changed", true);
+      };
+      let storage = [],
+        finish,
+        stop;
+      const model = {
+        id: "1234",
+        name: "Qwen3-ASR 0.6B",
+        preset: "qwen",
+        provider: "Hugging Face",
+        format: "Qwen3-ASR",
+        bytes: 987015347,
+        files: 6,
+        checked: 6,
+      };
+      window.progress = async (n) => emit("progress", n);
+      window.state = async (phase) =>
+        emit("status", { phase, message: "apple" });
+      const large = {
+        ...model,
+        id: "qwenLarge",
+        name: "Qwen3-ASR 1.7B",
+        preset: "qwenLarge",
+        bytes: 2404222421,
+      };
+      storage = [{ path: "/test/large", model: large, bytes: large.bytes }];
+      window.finish = () => {
+        storage.push({
+          path: "/test/small",
+          model: { ...model, id: "qwen" },
+          bytes: model.bytes,
+        });
+        status.qwen = true;
+        finish();
+      };
+      window.transcribing = async () => {
+        await window.state("writing");
+        await emit("transcript", {
+          id: 42,
+          text: "A pending transcript",
+          recognitionMs: 1234,
+        });
+      };
+      window.failedEdit = () =>
+        emit("draft", {
+          id: 42,
+          draft: { raw: "", text: "", fallback: "Unexpected response length" },
+          engine: "qwen",
+          inserted: false,
+          recognitionMs: 860,
+          writingMs: 1460,
+          keyMs: 5,
+        });
+      window.rawResult = () =>
+        emit("draft", {
+          draft: { raw: "Hi , world !", text: "Hi , world !" },
+          engine: "qwen",
+          inserted: false,
+          recognitionMs: 860,
+          writingMs: null,
+        });
+      window.result = () =>
+        emit("draft", {
+          draft: {
+            raw: "明天的设计评审，嗯，改到下午吧，改到三点。",
+            text: "明天的设计评审改到下午三点。",
+          },
+          engine: "qwen",
+          inserted: false,
+          recognitionMs: 860,
+          writingMs: 1460,
+        });
+      window.records = [];
+      window.populate = async () => {
+        const today = new Date();
+        today.setHours(10, 32, 0, 0);
+        const now = Math.floor(today.getTime() / 1000);
+        window.records = [
+          {
+            id: 3,
+            created: now,
+            text: "周三下午三点开设计评审，请把最新的原型链接发给我。",
+            raw: "周二，不对，周三下午三点开设计评审，那个请把最新的原型链接发给我。",
+            engine: "qwenLarge",
+            fallback: false,
+          },
+          {
+            id: 2,
+            created: now - 2640,
+            text: "把 Murmink 的快捷键说明补充到 README。",
+            raw: "把 Murmink 的快捷键说明补充到 README。",
+            engine: "apple",
+            fallback: false,
+          },
+          {
+            id: 1,
+            created: now - 64500,
+            text: "等新版本发布后，再安排下一轮测试。",
+            raw: "等新版本发布后，再安排下一轮测试。",
+            engine: "qwen",
+            fallback: true,
+          },
+        ];
+        await emit("history-changed", true);
+      };
+      mockIPC(
+        async (cmd, args) => {
+          if (cmd === "search_models") {
+            const item = (m, p, repo, languages = []) => ({
+              model: { ...m, languages },
+              source: { provider: p, location: repo, sha256: "" },
+              languages,
+            });
+            if (args.query === "empty") return { hits: [], skipped: 0 };
+            if (args.query === "down" && args.provider === "ms")
+              throw Error("Offline");
+            return {
+              skipped: 0,
+              hits:
+                args.provider === "hf"
+                  ? [
+                      item(
+                        model,
+                        "hf",
+                        "csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+                      ),
+                      item(
+                        large,
+                        "hf",
+                        "thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8",
+                      ),
+                      item(
+                        {
+                          ...model,
+                          name: "Qwen3-ASR-0.6B-Cantonese-HK-sherpa-onnx",
+                          id: "abc7",
+                          preset: null,
+                          checked: 3,
+                        },
+                        "hf",
+                        "simonlkch/Qwen3-ASR-0.6B-Cantonese-HK-sherpa-onnx",
+                        ["yue", "zh", "en"],
+                      ),
+                    ]
+                  : [
+                      item(
+                        { ...model, provider: "ModelScope", id: "abc5" },
+                        "ms",
+                        "zengshuishui/Qwen3-ASR-onnx",
+                      ),
+                      item(
+                        {
+                          ...large,
+                          id: "abc6",
+                          provider: "ModelScope",
+                          preset: null,
+                          repo: "zengshuishui/Qwen3-ASR-onnx",
+                        },
+                        "ms",
+                        "zengshuishui/Qwen3-ASR-onnx",
+                      ),
+                    ],
+            };
+          }
+          if (cmd === "remove_model") {
+            if (status.config.engine === args.id) throw Error("active");
+            storage = storage.filter((x) => x.model.id !== args.id);
+            status[args.id] = false;
+            return;
+          }
+          if (cmd === "inspect_model")
+            return args.source.provider === "ms"
+              ? [
+                  { ...model, preset: "qwen", provider: "ModelScope" },
+                  {
+                    ...model,
+                    id: "5678",
+                    provider: "ModelScope",
+                    name: "Qwen3-ASR 1.7B",
+                    bytes: 2404222421,
+                  },
+                ]
+              : [model];
+          if (cmd === "downloaded_models") return storage;
+          if (cmd === "install")
+            return new Promise((resolve, reject) => {
+              finish = resolve;
+              stop = reject;
+            });
+          if (cmd === "retry_edit") {
+            window.retried = args.id;
+            return window.result();
+          }
+          if (cmd === "action" && args.name === "pause") stop("Paused");
+
+          if (cmd === "history_page")
+            return {
+              rows: window.records.filter(
+                (x) =>
+                  (x.raw.includes(args.query) || x.text.includes(args.query)) &&
+                  (!args.before || x.id < args.before),
+              ),
+              more: false,
+            };
+          if (cmd === "delete_history")
+            window.records = window.records.filter((x) => x.id !== args.id);
+          if (cmd === "clear_history") window.records = [];
+          if (cmd === "copy_text") window.copied = args.text;
+          if (cmd === "dictation_usage")
+            return {
+              today: window.latest ?? {
+                characters: 0,
+                durationMs: 0,
+                sessions: 0,
+              },
+              total: { characters: 15472, durationMs: 3876000, sessions: 110 },
+            };
+          if (cmd === "list_ollama") return ["gemma:2b"];
+          if (cmd === "apple_available") return true;
+          if (cmd === "save") {
+            window.saves++;
+            if (window.failOnce) {
+              window.failOnce = false;
+              throw Error("storage unavailable");
+            }
+            if (window.delayOnce) {
+              window.delayOnce = false;
+              await new Promise((r) => setTimeout(r, 450));
+            }
+
+            if (
+              args.config.engine === "remote" &&
+              Object.keys(args.keys).length
+            )
+              throw Error("unexpected key after URL change");
+            status.config = args.config;
+          }
+          if (cmd === "status" || cmd === "save")
+            return structuredClone(status);
+          if (cmd === "devices")
+            return window.testMics ?? ["MacBook Pro", "MacBook Pro"];
+          if (cmd === "test_connection") return "sample";
+        },
+        { shouldMockEvents: true },
+      );
+      await import("/ui/main.tsx");
+    </script>
+  </body>
+</html>

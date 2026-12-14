@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>org.voiceinput.desktop</string>
+<key>CFBundleName</key><string>Murmink</string>
+<key>CFBundleExecutable</key><string>voice-input</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSMicrophoneUsageDescription</key><string>Record speech when you start dictation. 仅在开始听写时使用麦克风。</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Transcribe speech with Apple Speech. 使用 Apple 语音识别进行转写。</string>
+</dict></plist>

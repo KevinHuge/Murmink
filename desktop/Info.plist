@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>NSMicrophoneUsageDescription</key><string>Record speech only while dictation is active.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Use installed Apple Speech resources for dictation.</string>
+</dict></plist>

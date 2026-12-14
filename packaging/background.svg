@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="304" viewBox="0 0 560 304">
+  <defs>
+    <linearGradient id="base" x2="0.85" y2="1">
+      <stop stop-color="#f2f6fc"/><stop offset=".54" stop-color="#fafcfe"/><stop offset="1" stop-color="#e8eef7"/>
+    </linearGradient>
+    <filter id="mist" x="-50%" y="-80%" width="200%" height="260%">
+      <feGaussianBlur stdDeviation="27"/>
+    </filter>
+    <linearGradient id="wave" x2="1" y2="0">
+      <stop stop-color="#94aec9" stop-opacity="0"/><stop offset=".5" stop-color="#728fae"/><stop offset="1" stop-color="#94aec9" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#base)" d="M0 0h560v304H0z"/>
+  <g filter="url(#mist)" opacity=".45">
+    <ellipse cx="276" cy="10" rx="121" ry="34" fill="#afc5df"/>
+    <ellipse cx="36" cy="282" rx="142" ry="32" fill="#bfd2e6"/>
+    <ellipse cx="466" cy="291" rx="96" ry="30" fill="#b9c9e2"/>
+  </g>
+  <g stroke="url(#wave)" fill="none" opacity=".32">
+    <path d="M0 284Q90 228 173 263T349 266T565 266"/>
+    <path d="M0 281Q90 232 173 264T349 268T565 265"/>
+    <path d="M0 278Q90 236 173 265T349 270T565 264"/>
+    <path d="M0 275Q90 240 173 266T349 272T565 263"/>
+    <path d="M0 272Q90 244 173 267T349 274T565 262"/>
+    <path d="M0 269Q90 248 173 268T349 276T565 261"/>
+  </g>
+  <g fill="none" stroke="#657f9c" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+    <path d="M247 132h64m-13-13 13 13-13 13"/>
+  </g>
+</svg>
