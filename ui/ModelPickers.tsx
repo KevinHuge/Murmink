@@ -120,13 +120,13 @@ export function ModelPickers({
   function add(engine: string, label: string) {
     speech.push({ id: engine, label, patch: () => ({ engine }) });
   }
+  if (st.qwenLarge) add("qwenLarge", "Qwen3-ASR 1.7B");
+  if (st.qwen) add("qwen", "Qwen3-ASR 0.6B");
   if (
     st.os === "macos" &&
     (apple || (st.config.engine === "apple" && st.ready))
   )
     add("apple", "Apple Speech");
-  if (st.qwen) add("qwen", "Qwen3-ASR 0.6B");
-  if (st.qwenLarge) add("qwenLarge", "Qwen3-ASR 1.7B");
   function custom(path: string, label: string) {
     speech.push({
       id: "custom/" + path,

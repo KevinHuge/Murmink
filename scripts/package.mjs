@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -57,14 +58,29 @@ const notices = (dir) => {
 };
 
 function verifyMac(app, arch) {
-  for (const name of ["voice-input", "voice-asr", "apple-speech"]) {
-    const bin = join(app, "Contents/MacOS", name);
+  const bins = ["voice-input", "voice-asr", "apple-speech"].map((n) => [
+    n,
+    join(app, "Contents/MacOS", n),
+  ]);
+  const mlxWorker = join(app, "Contents/MacOS/voice-asr-mlx");
+  if (existsSync(mlxWorker)) {
+    bins.push(["voice-asr-mlx", mlxWorker]);
+    for (const lib of ["libmlxc.dylib", "libmlx.dylib", "libjaccl.dylib"]) {
+      const p = join(app, "Contents/Resources/mlx", lib);
+      if (existsSync(p)) bins.push([lib, p]);
+    }
+  }
+  for (const [name, bin] of bins) {
     const actual = capture("lipo", ["-archs", bin]);
     if (actual !== arch)
       throw Error(name + " has unexpected architectures: " + actual);
     const libs = capture("otool", ["-L", bin]).split("\n").slice(1);
     for (const dep of libs) {
-      if (!/^\s+\/(System\/Library|usr\/lib)\//.test(dep))
+      if (
+        !/^\s+(\/(System\/Library|usr\/lib)\/|@(loader_path|executable_path)\/)/.test(
+          dep,
+        )
+      )
         throw Error("Unexpected external dependency in " + name + ": " + dep);
     }
   }

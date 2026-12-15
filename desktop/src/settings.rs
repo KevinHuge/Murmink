@@ -28,12 +28,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            engine: if cfg!(target_os = "macos") {
-                "apple"
-            } else {
-                "qwen"
-            }
-            .into(),
+            engine: "qwenLarge".into(),
             custom_path: String::new(),
             device: String::new(),
             shortcut: "Ctrl+Alt+Space".into(),
@@ -139,6 +134,12 @@ impl Settings {
             Some(v) => serde_json::from_str(&v)?,
             None => Self::default(),
         };
+        // Migrate any temporary MLX engine IDs to the unified Qwen3-ASR IDs.
+        if config.engine == "mlxQwenLarge" {
+            config.engine = "qwenLarge".into();
+        } else if config.engine == "mlxQwen" {
+            config.engine = "qwen".into();
+        }
         // Preserve any previously selected Whisper pack as a manual import.
         if matches!(config.engine.as_str(), "tiny" | "whisper" | "small") {
             let size = if config.engine == "whisper" {

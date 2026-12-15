@@ -108,7 +108,7 @@ web.load(URLRequest(url: URL(string:"http://127.0.0.1:5198/tests/workspace.html"
  openPicker(speechMenu)
  """)
  try await check("speech-picker")
- try await run("checkTest(options()==='apple,qwenLarge,api/speech','speech filtering '+options());pick('qwenLarge')")
+ try await run("checkTest(options()==='qwenLarge,apple,api/speech','speech filtering '+options());pick('qwenLarge')")
  try await run("checkTest(savedConfig().engine==='qwenLarge'&&document.querySelector('.page-home'),'speech switch');openPicker(writerMenu)")
  try await check("writer-picker")
  try await run("checkTest(options()==='ollama/gemma:2b,api/writer,off','writer filtering '+options());pick('api/writer')")

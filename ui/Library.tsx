@@ -100,34 +100,34 @@ export function Library({
     if (writingLibrary) void find();
   }, [writingLibrary]);
   const options = [
+    [
+      "qwenLarge",
+      "Qwen3-ASR 1.7B",
+      t(
+        "默认推荐 · 中英混说高精度 · 支持个人词典热词",
+        "Recommended · Mixed Chinese & English · Dictionary hotwords",
+      ),
+      st.appleSilicon ? "1.61 GB" : "2.40 GB",
+    ],
+    [
+      "qwen",
+      "Qwen3-ASR 0.6B",
+      t("轻量更快 · 自动识别语言", "Lightweight & faster · Automatic language"),
+      st.appleSilicon ? "1.01 GB" : "879 MB",
+    ],
     ...(st.os === "macos"
       ? [
           [
             "apple",
             "Apple Speech",
             t(
-              "跟随系统语言 · 需已安装语音资源",
-              "System language · Requires speech assets",
+              "系统内置备选 · 需已安装语音资源",
+              "Built-in fallback · Requires speech assets",
             ),
             "macOS 26+",
           ],
         ]
       : []),
-    [
-      "qwen",
-      "Qwen3-ASR 0.6B",
-      t("自动识别语言 · 占用更小", "Automatic language · Lightweight"),
-      "879 MB",
-    ],
-    [
-      "qwenLarge",
-      "Qwen3-ASR 1.7B",
-      t(
-        "适合中英混说 · 需要更多内存",
-        "Mixed Chinese and English · More memory",
-      ),
-      "2.40 GB",
-    ],
   ];
   const available: Record<string, boolean> = {
     apple: true,

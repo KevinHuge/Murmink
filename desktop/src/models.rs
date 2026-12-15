@@ -11,7 +11,11 @@ use voice::worker::{Engine, Worker};
 
 const QWEN_SMALL: &str = "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25";
 const QWEN_LARGE: &str = "sherpa-onnx-qwen3-asr-1.7B-int8";
+const MLX_SMALL: &str = "mlx-qwen3-asr-0.6B-8bit";
+const MLX_LARGE: &str = "mlx-qwen3-asr-1.7B-4bit";
 const HF_ROOT:&str="https://huggingface.co/thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8/resolve/69eb686fd94a4a865bb5340a3d6ac0d7f1fec0d5";
+const MLX_SMALL_ROOT: &str = "https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-8bit/resolve/89e96d92ba34aca20b3e29fb10cc284097d1219f";
+const MLX_LARGE_ROOT: &str = "https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-4bit/resolve/78a389c776a5483b2d0d4ea5494e11012e0d6159";
 pub(crate) type Artifact = (&'static str, u64, &'static str);
 const ARCHIVE: Artifact = (
     "qwen.part",
@@ -50,12 +54,87 @@ pub(crate) const LARGE_FILES: &[Artifact] = &[
         "c43c853fa6e97d08365cb8a5502b360b595cd43c00dc60e4d8ca7cc18cad460b",
     ),
 ];
+pub(crate) const MLX_SMALL_FILES: &[Artifact] = &[
+    (
+        "config.json",
+        7187,
+        "5d104a945fed08728ab010f12bf3ce5ab4d0794bba276d81bff5bd83ae9d2be0",
+    ),
+    (
+        "tokenizer_config.json",
+        12487,
+        "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+    ),
+    (
+        "vocab.json",
+        2776833,
+        "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+    ),
+    (
+        "merges.txt",
+        1671853,
+        "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+    ),
+    (
+        "model.safetensors",
+        1006229426,
+        "b5bfe4abc1b4c6e58b633096682ec2b6297298add1527119936107d211adf0e8",
+    ),
+];
+pub(crate) const MLX_LARGE_FILES: &[Artifact] = &[
+    (
+        "config.json",
+        7188,
+        "539c6c9d482349066e2e740241e39896f3bf4de0866c245f6539c85dbb19d93c",
+    ),
+    (
+        "tokenizer_config.json",
+        12487,
+        "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+    ),
+    (
+        "vocab.json",
+        2776833,
+        "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+    ),
+    (
+        "merges.txt",
+        1671853,
+        "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+    ),
+    (
+        "model.safetensors",
+        1603081617,
+        "9848eaf7a5c1589c671b35035ac27b72e248dd0c604eacae547e7e403d29db45",
+    ),
+];
+pub const APPLE_SILICON: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+
 pub(crate) fn pack(kind: &str) -> Result<&'static str> {
     match kind {
-        "qwen" => Ok(QWEN_SMALL),
-        "qwenLarge" => Ok(QWEN_LARGE),
+        "qwen" => Ok(if APPLE_SILICON { MLX_SMALL } else { QWEN_SMALL }),
+        "qwenLarge" => Ok(if APPLE_SILICON { MLX_LARGE } else { QWEN_LARGE }),
         _ => anyhow::bail!("Unknown speech pack"),
     }
+}
+pub fn is_mlx_folder(path: &Path) -> bool {
+    if !path.join("config.json").is_file() || !path.join("vocab.json").is_file() {
+        return false;
+    }
+    let has_safetensors = std::fs::read_dir(path)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.path().extension().is_some_and(|ext| ext == "safetensors"));
+    if !has_safetensors {
+        return false;
+    }
+    std::fs::read_to_string(path.join("config.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("model_type")?.as_str().map(|m| m == "qwen3_asr"))
+        .unwrap_or(false)
 }
 pub fn validate_folder(path: &Path) -> Result<()> {
     let mut files = std::fs::read_dir(path)?
@@ -64,6 +143,13 @@ pub fn validate_folder(path: &Path) -> Result<()> {
         .filter_map(|e| e.file_name().into_string().ok())
         .collect::<Vec<_>>();
     files.sort();
+    if is_mlx_folder(path) {
+        ensure!(
+            path.join("merges.txt").is_file(),
+            "MLX Qwen3-ASR folder missing merges.txt"
+        );
+        return Ok(());
+    }
     if path.join("conv_frontend.onnx").is_file() {
         for name in [
             "encoder.int8.onnx",
@@ -209,15 +295,21 @@ pub async fn download(
     ensure!(!dest.exists(), "Already installed");
     let stage = home.join(format!(".{kind}-stage"));
     let client = client()?;
-    let archive = kind == "qwen";
-    let files = if archive { &[ARCHIVE][..] } else { LARGE_FILES };
+    let archive = !APPLE_SILICON && kind == "qwen";
+    let (files, root_url) = match (APPLE_SILICON, kind.as_str()) {
+        (true, "qwen") => (MLX_SMALL_FILES, MLX_SMALL_ROOT),
+        (true, "qwenLarge") => (MLX_LARGE_FILES, MLX_LARGE_ROOT),
+        (false, "qwen") => (&[ARCHIVE][..], ""),
+        (false, "qwenLarge") => (LARGE_FILES, HF_ROOT),
+        _ => anyhow::bail!("Unknown speech pack"),
+    };
     let total: u64 = files.iter().map(|f| f.1).sum();
     let mut offset = 0;
     for &artifact in files {
         let url = if archive {
             format!("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{folder}.tar.bz2")
         } else {
-            format!("{HF_ROOT}/{}", artifact.0)
+            format!("{root_url}/{}", artifact.0)
         };
         let last = std::sync::atomic::AtomicU64::new(u64::MAX);
         fetch(
@@ -274,11 +366,6 @@ pub fn engine(root: &Path, c: &Settings, apple: bool) -> Result<Engine> {
         .parent()
         .context("Missing executable folder")?
         .to_owned();
-    let exe = base.join(format!(
-        "{}{}",
-        if apple { "apple-speech" } else { "voice-asr" },
-        std::env::consts::EXE_SUFFIX
-    ));
     let model = if apple {
         None
     } else {
@@ -290,6 +377,16 @@ pub fn engine(root: &Path, c: &Settings, apple: bool) -> Result<Engine> {
         ensure!(p.is_dir(), "Install or select a model first");
         Some(p)
     };
+    let use_mlx = !apple && model.as_deref().is_some_and(is_mlx_folder);
+    let worker_name = if apple {
+        "apple-speech"
+    } else if use_mlx {
+        ensure!(APPLE_SILICON, "MLX models require Apple Silicon Mac");
+        "voice-asr-mlx"
+    } else {
+        "voice-asr"
+    };
+    let exe = base.join(format!("{worker_name}{}", std::env::consts::EXE_SUFFIX));
     Ok(Engine {
         exe,
         model,
@@ -324,7 +421,7 @@ impl Pool {
         *self.last.lock().unwrap() = Some(Instant::now());
         Ok(())
     }
-    pub async fn recognize(&self, e: Engine, pcm: &[i16]) -> Result<String> {
+    pub async fn recognize(&self, e: Engine, pcm: &[i16], context: &str) -> Result<String> {
         let mut slot = self.slot(&e).lock().await;
         // Taking the worker out means cancellation drops the child rather than
         // leaving an unread response for the following session.
@@ -348,7 +445,7 @@ impl Pool {
                     })
                     .unwrap();
             }
-            let s = w.recognize(&pcm[start..end]).await?;
+            let s = w.recognize(&pcm[start..end], context).await?;
             if !s.is_empty() {
                 parts.push(s)
             }
@@ -357,6 +454,9 @@ impl Pool {
         *slot = Some(w);
         *self.last.lock().unwrap() = Some(Instant::now());
         Ok(join_segments(&parts))
+    }
+    pub async fn recognize_segment(&self, e: Engine, pcm: &[i16], context: &str) -> Result<String> {
+        self.recognize(e, pcm, context).await
     }
     pub fn release(&self, minutes: u64) -> bool {
         if minutes > 0
@@ -380,7 +480,7 @@ impl Pool {
     }
 }
 
-fn join_segments(parts: &[String]) -> String {
+pub fn join_segments(parts: &[String]) -> String {
     let mut out = String::new();
     for part in parts {
         if out
@@ -505,7 +605,7 @@ mod tests {
             let cold = start.elapsed().as_millis();
             assert!(pool.ready(&engine));
             let t = Instant::now();
-            let text = pool.recognize(engine.clone(), &pcm).await?;
+            let text = pool.recognize(engine.clone(), &pcm, "").await?;
             println!(
                 "{kind} cold={cold}ms rtf={:.3} text={text}",
                 t.elapsed().as_secs_f64() / seconds

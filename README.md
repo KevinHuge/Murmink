@@ -38,8 +38,8 @@ Murmink (from *murmur* and *ink*) turns natural speech into ready-to-send text: 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>Speech recognition (ASR) · Local or cloud</strong><br><br>
-      Run offline with Qwen3-ASR (0.6B / 1.7B, automatic language and mixed Chinese/English detection), Apple Speech on macOS 26+, in-app Hugging Face / ModelScope ONNX search, or a local folder—or connect any OpenAI-compatible Audio Transcriptions API and switch from the home screen.
+      <strong>Speech recognition (ASR) · Local GPU or cloud</strong><br><br>
+      Defaults to <strong>Qwen3-ASR 1.7B</strong> (auto-downloaded on first launch if missing), with 0.6B and Apple Speech (macOS 26+) as lighter fallbacks. Runs natively on Apple Silicon GPUs via bundled MLX, auto-detects local GPUs on Windows/Linux with CPU fallback, or connects to any OpenAI-compatible Audio Transcriptions API—all switchable from the home screen.
     </td>
     <td width="50%" valign="top">
       <strong>Text editing (LLM) · Local, cloud, or off</strong><br><br>
@@ -52,14 +52,14 @@ Murmink (from *murmur* and *ink*) turns natural speech into ready-to-send text: 
       All writing models share one open, editable <strong>Rewrite prompt</strong> (up to 6,000 characters, resettable anytime). Keep a casual voice, format crisp notes, or enforce bilingual spacing and punctuation—you write the rules, while transcripts are sent separately with no template variables.
     </td>
     <td width="50%" valign="top">
-      <strong>Self-evolving personal dictionary</strong><br><br>
-      When enabled, your dictionary is sent as spelling hints so close pronunciations resolve to your names and jargon. Fix a typo and click <strong>Correct</strong> (or choose <code>Learn last correction</code> from the macOS menu bar): Murmink aligns the diff, filters by phonetic closeness to ignore changes of mind, and grows your dictionary automatically.
+      <strong>Self-evolving personal dictionary (ASR + LLM)</strong><br><br>
+      Your dictionary guides both stages: local ASR receives it directly as contextual hotwords so domain terms are heard right on the first pass, and optional LLM rewriting uses it as spelling hints. Fix any typo and click <strong>Correct</strong> (or <code>Learn last correction</code> in the macOS menu bar): Murmink aligns the diff, filters by phonetic closeness to ignore changes of mind, and grows your dictionary automatically.
     </td>
   </tr>
 </table>
 
 <p>
-  <strong>Two-tier insertion and safe fallback</strong> — With Accessibility permission on macOS, Murmink prefers direct <code>AXSelectedText</code> insertion on native fields (zero clipboard contact) and falls back to clipboard-preserving <code>⌘V</code> (snapshot → transient paste → restore) in browsers, Electron, and chat apps while focus stays in the same non-password app. If editing fails, the raw transcript stays visible and copyable alongside <strong>Retry edit</strong>.
+  <strong>Real-time VAD, two-tier insertion, and safe fallback</strong> — Built-in <code>earshot</code> streaming VAD resamples and trims silence as you speak, transcribing completed phrases in the background so stopping dictation only waits for the final tail. With Accessibility permission on macOS, Murmink prefers direct <code>AXSelectedText</code> insertion on native fields (zero clipboard contact) and falls back to clipboard-preserving <code>⌘V</code> (snapshot → transient paste → restore) in browsers, Electron, and chat apps while focus stays in the same non-password app. If editing fails, the raw transcript stays visible and copyable alongside <strong>Retry edit</strong>.
 </p>
 
 | Setup | Speech (ASR) | Writing (LLM) | Best for |
@@ -99,20 +99,20 @@ Murmink (from *murmur* and *ink*) turns natural speech into ready-to-send text: 
 
 ### Daily flow
 
-1. **Pick your stack.** Enable a local speech model or Ollama in **Model library**, or add remote transcription and writing endpoints under **Connections**, then switch models directly on the home screen.
+1. **Ready out of the box.** Murmink defaults to **Qwen3-ASR 1.7B** and downloads it automatically if not yet installed; switch models, enable local Ollama, or add cloud APIs anytime from **Model library**, **Connections**, or the home screen.
 2. **Dictate anywhere.** Press <kbd>Ctrl</kbd> + <kbd>Option</kbd> + <kbd>Space</kbd> on macOS (<kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> on Windows and Linux X11) to start and press again to stop, or switch to hold-to-talk under **Shortcuts**.
-3. **Insert and refine.** Recognition begins when you stop speaking and inserts at your cursor. Compare raw and edited versions in place, or click **Correct** to feed misheard terms into your dictionary.
+3. **Transcribe as you speak, insert and refine.** Real-time VAD trims silence and transcribes finished phrases while you are still talking, then inserts at your cursor once you stop. Compare raw and edited versions in place, or click **Correct** to feed misheard terms into your dictionary.
 
 ### Platforms and build
 
 | Platform | Status |
 | --- | --- |
-| macOS 14+ · Apple silicon | Local DMG and source builds; two-tier insertion (direct AX + clipboard-preserving paste) with Accessibility permission |
+| macOS 14+ · Apple silicon | Self-contained DMG and source builds with native MLX GPU acceleration; two-tier insertion (direct AX + clipboard-preserving paste) with Accessibility permission |
 | macOS 14+ · Intel | Cross-compiled DMG and source builds |
-| Windows x64 | Experimental; insertion currently targets native Edit and RichEdit controls |
-| Linux x64 | Experimental; preview and manual copy, with a compositor shortcut needed on Wayland |
+| Windows x64 | Experimental; auto-detects local GPU (CUDA / DirectML) with CPU fallback; insertion currently targets native Edit and RichEdit controls |
+| Linux x64 | Experimental; auto-detects NVIDIA GPU with CPU fallback; preview and manual copy, with a compositor shortcut needed on Wayland |
 
-Building from source requires stable Rust, Node.js 24, and pnpm 11 (macOS also requires Swift 6.2 and the macOS 26 SDK to build the Apple Speech adapter; the bundle runs on macOS 14+):
+Building from source requires stable Rust, Node.js 24, and pnpm 11 (on Apple silicon macOS, also run `brew install mlx-c` to bundle the GPU backend; macOS requires Swift 6.2 and the macOS 26 SDK to build the Apple Speech adapter while running on macOS 14+):
 
 ```bash
 pnpm install --frozen-lockfile
@@ -125,14 +125,14 @@ On macOS, open `target/release/Murmink.app`. On Windows or Linux, run `target/re
 
 - **No saved recordings.** Microphone audio stays in memory during resampling and recognition and is never written to disk.
 - **No silent cloud fallback.** Offline recognition needs no account or API key, and local failures never upload audio; data only leaves your device when you explicitly select a remote endpoint.
-- **Separate history and secrets.** Text history is off by default and stored locally in `history.db` when enabled (with 7-day or 30-day auto-expiry). API keys live in the system credential store.
+- **Separate history and secrets.** Text history is off by default and stored locally in `history.db` when enabled (with 7-day or 30-day auto-expiry). API keys live in a dedicated user-only (`0600`) local `credentials.json` file outside settings, avoiding repeated Keychain prompts on ad-hoc builds.
 
 ## Project structure
 
 ```text
 murmink/
-├── crates/voice/     # Session state machine, worker protocol, HTTP writing, checks & learning
-├── desktop/          # Tauri backend: mic capture, model downloads/pool, history, usage & vault
+├── crates/voice/     # Session state machine, MLX GPU & ONNX workers, HTTP writing, checks & learning
+├── desktop/          # Tauri backend: streaming mic + earshot VAD, model pool, history, usage & vault
 ├── native/           # macOS Swift SpeechAnalyzer worker and two-tier insertion bridge
 ├── ui/               # React + TypeScript desktop UI, bilingual copy, and themes
 ├── scripts/          # Cross-platform build, packaging, icon generation & UI test runner

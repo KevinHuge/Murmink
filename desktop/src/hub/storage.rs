@@ -41,7 +41,15 @@ pub fn installed(root: &Path) -> Vec<Installed> {
         return rows;
     }
     for (kind, name, provider) in [
-        ("qwen", "Qwen3-ASR 0.6B", "sherpa-onnx"),
+        (
+            "qwen",
+            "Qwen3-ASR 0.6B",
+            if models::APPLE_SILICON {
+                "Hugging Face"
+            } else {
+                "sherpa-onnx"
+            },
+        ),
         ("qwenLarge", "Qwen3-ASR 1.7B", "Hugging Face"),
     ] {
         let path = base.join(models::pack(kind).unwrap());

@@ -8,6 +8,7 @@ mod ollama;
 mod platform;
 mod settings;
 mod usage;
+mod vad;
 use anyhow::{anyhow, ensure, Result};
 use serde_json::{json, Value};
 use settings::Settings;
@@ -53,10 +54,19 @@ struct Controller {
     downloading: AtomicBool,
     paused: AtomicBool,
 }
+struct LiveOutcome {
+    raw: String,
+    recognition_ms: u128,
+    samples: usize,
+}
+struct LiveCapture {
+    stop: std::sync::mpsc::SyncSender<()>,
+    task: tauri::async_runtime::JoinHandle<Result<LiveOutcome>>,
+}
 #[derive(Default)]
 struct Current {
     session: Session,
-    mic: Option<mic::Mic>,
+    live: Option<LiveCapture>,
     target: Option<platform::Target>,
     task: Option<tauri::async_runtime::JoinHandle<()>>,
     plan: Option<Plan>,
@@ -72,7 +82,7 @@ struct Retry {
     imported: bool,
 }
 enum Input {
-    Mic(mic::Mic),
+    Live(LiveCapture),
     File(Vec<i16>),
     Retry(Retry),
 }
@@ -136,14 +146,18 @@ impl Controller {
         let event = json!({"phase":phase,"message":message});
         *self.last.lock().unwrap() = event.clone();
         let _ = self.handle.emit("status", event);
-        if let Some(h) = self.handle.get_webview_window("hud") {
-            if phase == "idle" || phase == "error" {
-                let _ = h.hide();
-            } else {
-                position_hud(&self.handle, &h);
-                let _ = h.show();
+        let handle = self.handle.clone();
+        let hide = phase == "idle" || phase == "error";
+        let _ = self.handle.run_on_main_thread(move || {
+            if let Some(h) = handle.get_webview_window("hud") {
+                if hide {
+                    platform::hide_hud(&h);
+                } else {
+                    position_hud(&handle, &h);
+                    platform::show_hud(&h);
+                }
             }
-        }
+        });
     }
     fn prepare(self: &App) {
         let cfg = self.cfg();
@@ -184,6 +198,7 @@ impl Controller {
         "warmError":self.warm_error.lock().unwrap().clone(),
         "customAvailable": !c.custom_path.is_empty() && std::path::Path::new(&c.custom_path).is_dir(),
         "hotkey":self.registered.load(Ordering::Relaxed),"ready":ready,
+        "appleSilicon":models::APPLE_SILICON,
         "qwen":models::installed(&self.root,"qwen"),"qwenLarge":models::installed(&self.root,"qwenLarge"),
         "permissions":platform::permissions(false),"wayland":wayland()})
     }
@@ -226,8 +241,9 @@ impl Controller {
         if !c.session.cancel(id) {
             return;
         }
-        if let Some(m) = c.mic.take() {
-            let _ = m.stop.try_send(());
+        if let Some(live) = c.live.take() {
+            let _ = live.stop.try_send(());
+            live.task.abort();
         }
         if let Some(t) = c.task.take() {
             t.abort();
@@ -259,7 +275,7 @@ impl Controller {
             let a = self.handle.clone();
             let app = self.clone();
             let limit = self.clone();
-            c.mic = Some(mic::start(
+            let mic = mic::start(
                 plan.cfg.device.clone(),
                 move |n| {
                     let _ = a.emit("level", n);
@@ -279,7 +295,75 @@ impl Controller {
                         }
                     });
                 },
-            ));
+            );
+            // Stream VAD-committed speech segments directly into ASR while the user is still speaking.
+            let runner = self.clone();
+            let live_engine = plan.engine.clone();
+            let live_cfg = plan.cfg.clone();
+            let asr_context = if live_engine.is_some() || live_cfg.share_terms {
+                voice::worker::format_asr_context(&live_cfg.dictionary)
+            } else {
+                String::new()
+            };
+            let mut segments = mic.segments;
+            let done = mic.done;
+            let task = tauri::async_runtime::spawn(async move {
+                let mut parts = Vec::new();
+                let mut recognition_ms = 0u128;
+                let remote = if live_engine.is_none() {
+                    let conn = live_cfg.find(&live_cfg.speech_id)?.clone();
+                    let key = runner.vault.read(&conn, false).await?;
+                    Some((conn, key))
+                } else {
+                    None
+                };
+                while let Some(seg) = segments.recv().await {
+                    let t = Instant::now();
+                    let piece = if let Some(e) = &live_engine {
+                        runner
+                            .pool
+                            .recognize_segment(e.clone(), &seg, &asr_context)
+                            .await?
+                    } else if let Some((conn, key)) = &remote {
+                        conn.speech(key.as_str(), &seg, &asr_context).await?
+                    } else {
+                        String::new()
+                    };
+                    recognition_ms += t.elapsed().as_millis();
+                    if !piece.is_empty() {
+                        parts.push(piece);
+                    }
+                }
+                let summary = done.await??;
+                if parts.is_empty() {
+                    if let Some(fallback) = summary.fallback_pcm {
+                        let t = Instant::now();
+                        let piece = if let Some(e) = &live_engine {
+                            runner
+                                .pool
+                                .recognize(e.clone(), &fallback, &asr_context)
+                                .await?
+                        } else if let Some((conn, key)) = &remote {
+                            conn.speech(key.as_str(), &fallback, &asr_context).await?
+                        } else {
+                            String::new()
+                        };
+                        recognition_ms += t.elapsed().as_millis();
+                        if !piece.is_empty() {
+                            parts.push(piece);
+                        }
+                    }
+                }
+                Ok(LiveOutcome {
+                    raw: models::join_segments(&parts),
+                    recognition_ms,
+                    samples: summary.total_samples,
+                })
+            });
+            c.live = Some(LiveCapture {
+                stop: mic.stop,
+                task,
+            });
         }
         c.plan = Some(plan);
         drop(c);
@@ -312,7 +396,11 @@ impl Controller {
         let plan = c.plan.take().unwrap();
         let input = match file {
             Some(pcm) => Input::File(pcm),
-            None => Input::Mic(c.mic.take().expect("active microphone")),
+            None => {
+                let live = c.live.take().expect("active microphone");
+                let _ = live.stop.try_send(());
+                Input::Live(live)
+            }
         };
         self.notify("recognizing", &plan.label);
         self.launch(&mut c, plan, input);
@@ -322,17 +410,8 @@ impl Controller {
         let app = self.clone();
         c.task = Some(tauri::async_runtime::spawn(async move {
             let run = async {
-                let (pcm, imported, retry) = match input {
-                    Input::Retry(r) => (vec![], r.imported, Some(r)),
-                    Input::File(pcm) => (pcm, true, None),
-                    Input::Mic(mic) => {
-                        let _ = mic.stop.try_send(());
-                        (mic.result.await??, false, None)
-                    }
-                };
-                let samples = retry.as_ref().map_or(pcm.len(), |r| r.samples);
-                let completed = app.process(id, &plan, &pcm, retry).await?;
-                Ok((completed, samples, imported))
+                let (completed, samples, imported) = app.process(id, &plan, input).await?;
+                Ok::<_, anyhow::Error>((completed, samples, imported))
             };
             let result = tokio::time::timeout(Duration::from_secs(360), run)
                 .await
@@ -350,30 +429,65 @@ impl Controller {
         &self,
         id: u64,
         plan: &Plan,
-        pcm: &[i16],
-        retry: Option<Retry>,
-    ) -> Result<Completed> {
+        input: Input,
+    ) -> Result<(Completed, usize, bool)> {
         let cfg = &plan.cfg;
         let writer = if cfg.write_id.is_empty() {
             None
         } else {
             Some(cfg.find(&cfg.write_id)?)
         };
-        // Resolve credentials while ASR runs. No text leaves until recognition
+        // Resolve credentials while ASR finishes. No text leaves until recognition
         // and the session transition have both succeeded.
         let recognize = async {
-            let started = Instant::now();
-            let (raw, recognition_ms) = if let Some(previous) = retry {
-                (previous.raw, previous.recognition_ms)
-            } else {
-                let text = if let Some(e) = &plan.engine {
-                    self.pool.recognize(e.clone(), pcm).await?
-                } else {
-                    let c = cfg.find(&cfg.speech_id)?;
-                    let k = self.vault.read(c, false).await?;
-                    c.speech(k.as_str(), pcm, "").await?
-                };
-                (text, started.elapsed().as_millis())
+            let (raw, recognition_ms, samples, imported) = match input {
+                Input::Retry(previous) => (
+                    previous.raw,
+                    previous.recognition_ms,
+                    previous.samples,
+                    previous.imported,
+                ),
+                Input::Live(live) => {
+                    let outcome = live.task.await??;
+                    (outcome.raw, outcome.recognition_ms, outcome.samples, false)
+                }
+                Input::File(pcm) => {
+                    let started = Instant::now();
+                    let samples = pcm.len();
+                    let asr_context = if plan.engine.is_some() || cfg.share_terms {
+                        voice::worker::format_asr_context(&cfg.dictionary)
+                    } else {
+                        String::new()
+                    };
+                    let segs = vad::segment_offline(&pcm);
+                    let mut parts = Vec::new();
+                    if let Some(e) = &plan.engine {
+                        for seg in &segs {
+                            let s = self
+                                .pool
+                                .recognize_segment(e.clone(), seg, &asr_context)
+                                .await?;
+                            if !s.is_empty() {
+                                parts.push(s);
+                            }
+                        }
+                    } else {
+                        let c = cfg.find(&cfg.speech_id)?;
+                        let k = self.vault.read(c, false).await?;
+                        for seg in &segs {
+                            let s = c.speech(k.as_str(), seg, &asr_context).await?;
+                            if !s.is_empty() {
+                                parts.push(s);
+                            }
+                        }
+                    }
+                    (
+                        models::join_segments(&parts),
+                        started.elapsed().as_millis(),
+                        samples,
+                        true,
+                    )
+                }
             };
             ensure!(!raw.is_empty(), "No speech detected");
             let mut c = self.current.lock().unwrap();
@@ -386,7 +500,7 @@ impl Controller {
                     json!({"text":raw,"recognitionMs":recognition_ms}),
                 );
             }
-            Ok::<_, anyhow::Error>((raw, recognition_ms, Instant::now()))
+            Ok::<_, anyhow::Error>((raw, recognition_ms, samples, imported, Instant::now()))
         };
         let credentials = async {
             let key = match writer {
@@ -395,7 +509,8 @@ impl Controller {
             };
             Ok::<_, anyhow::Error>(key)
         };
-        let ((raw, recognition_ms, started), provider) = tokio::try_join!(recognize, credentials)?;
+        let ((raw, recognition_ms, samples, imported, started), provider) =
+            tokio::try_join!(recognize, credentials)?;
         let key_ms = writer.map(|_| started.elapsed().as_millis());
         let draft = match provider {
             Some((_, Err(e))) => Draft {
@@ -415,12 +530,16 @@ impl Controller {
             }
             None => writing::compose(raw, None, "", 0).await,
         };
-        Ok(Completed {
-            draft,
-            recognition_ms,
-            key_ms,
-            writing_ms: writer.map(|_| started.elapsed().as_millis()),
-        })
+        Ok((
+            Completed {
+                draft,
+                recognition_ms,
+                key_ms,
+                writing_ms: writer.map(|_| started.elapsed().as_millis()),
+            },
+            samples,
+            imported,
+        ))
     }
     fn finish(&self, id: u64, completed: Completed, plan: &Plan, samples: usize, imported: bool) {
         let label = &plan.label;
@@ -445,6 +564,10 @@ impl Controller {
             imported,
         });
         let target = c.target.take();
+        // Hide the floating HUD before inserting text so window ordering stays untouched.
+        if let Some(h) = self.handle.get_webview_window("hud") {
+            platform::hide_hud(&h);
+        }
         let (entry, inserted) = if c.failed.is_none() {
             if !draft.text.trim().is_empty() {
                 let mut recent = self.recent.lock().unwrap();
@@ -953,9 +1076,9 @@ fn main() {
             let a = Arc::new(Controller {
                 handle: h.clone(),
                 history: history::Store::new(&root),
+                vault: credentials::Vault::new(&root),
                 root,
                 config: Mutex::new(cfg.clone()),
-                vault: Default::default(),
                 current: Mutex::default(),
                 recent: Mutex::default(),
                 model_changes: Mutex::default(),

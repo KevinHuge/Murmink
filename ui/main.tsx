@@ -69,6 +69,7 @@ export type Config = {
 type Phase = { phase: string; message: string };
 export type Status = {
   customAvailable: boolean;
+  appleSilicon?: boolean;
   qwenLarge: boolean;
   defaultPrompts: [string, string];
   os: string;
@@ -125,7 +126,7 @@ const engines: Record<string, string> = {
   apple: "Apple Speech",
   qwen: "Qwen3-ASR 0.6B",
   qwenLarge: "Qwen3-ASR 1.7B",
-  custom: "ONNX",
+  custom: "Local",
   remote: "API",
 };
 function useEvent<T>(name: string, fn: (v: T) => void) {
@@ -316,6 +317,34 @@ function App() {
   });
   useEvent<number>("progress", setProgress);
   const installing = task?.phase === "running" ? task.kind : "";
+  const autoInstalled = React.useRef(false);
+  const install: Install = async (kind, name, source, preset) => {
+    if (installing) return;
+    const job = { kind, name, source, preset };
+    say("");
+    setTask({ ...job, phase: "running" });
+    setProgress(0);
+    try {
+      await invoke("install", { kind, source: source ?? null });
+      await refresh();
+      setTask({ kind, name, preset, phase: "done" });
+    } catch (e) {
+      const error = String(e);
+      const paused = /Paused|已暂停|中断/.test(error);
+      setTask({ ...job, phase: paused ? "paused" : "failed", error });
+      if (!paused) {
+        say(error);
+        document.querySelector("main")?.scrollTo(0, 0);
+      }
+    }
+  };
+  useEffect(() => {
+    if (hud || autoInstalled.current || !info || task) return;
+    if (info.config.engine === "qwenLarge" && !info.qwenLarge) {
+      autoInstalled.current = true;
+      void install("qwenLarge", "Qwen3-ASR 1.7B");
+    }
+  }, [info, task]);
   useEffect(() => {
     if (hud || installing) return;
     let live = true;
@@ -426,26 +455,6 @@ function App() {
     ["lexicon", BookOpen],
     ["history", History],
   ] as const;
-  const install: Install = async (kind, name, source, preset) => {
-    if (installing) return;
-    const job = { kind, name, source, preset };
-    say("");
-    setTask({ ...job, phase: "running" });
-    setProgress(0);
-    try {
-      await invoke("install", { kind, source: source ?? null });
-      await refresh();
-      setTask({ kind, name, preset, phase: "done" });
-    } catch (e) {
-      const error = String(e);
-      const paused = /Paused|已暂停|中断/.test(error);
-      setTask({ ...job, phase: paused ? "paused" : "failed", error });
-      if (!paused) {
-        say(error);
-        document.querySelector("main")?.scrollTo(0, 0);
-      }
-    }
-  };
   const removeModel = (item: Installed) =>
     run(async () => {
       await invoke("remove_model", { id: item.model.id });
@@ -636,16 +645,28 @@ function App() {
                 <button onClick={() => go("speech")}>{title("speech")}</button>
               </div>
             )}
-            {page === "home" && missing && (
+            {page === "home" && missing && !installing && (
               <div className="notice">
                 <Download size={16} />
                 <span>
                   {t(
-                    "首次使用请下载识别包，或选择已有模型。",
-                    "Install a speech pack or select an existing model to get started.",
+                    "尚未下载当前语音模型，可直接下载或前往模型库切换。",
+                    "The selected speech model is not downloaded yet.",
                   )}
                 </span>
-                <button onClick={() => go("speech")}>{title("speech")}</button>
+                <button
+                  onClick={() =>
+                    void install(
+                      st.config.engine,
+                      engines[st.config.engine] || "Qwen3-ASR",
+                    )
+                  }
+                >
+                  {t("下载", "Install")}
+                </button>
+                <button className="flat" onClick={() => go("speech")}>
+                  {title("speech")}
+                </button>
               </div>
             )}
             {page === "home" && (

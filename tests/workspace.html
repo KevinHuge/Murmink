@@ -19,6 +19,7 @@
       import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
       mockWindows(location.search ? "hud" : "main");
       const status = {
+        appleSilicon: true,
         qwen: false,
         qwenLarge: true,
         os: "macos",

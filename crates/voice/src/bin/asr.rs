@@ -27,10 +27,34 @@ fn qwen_transcript(output: &str) -> &str {
     }
 }
 
-fn model(dir: &Path, lang: &str) -> Result<(OfflineRecognizer, bool)> {
+fn candidate_providers() -> Vec<&'static str> {
+    let mut providers = Vec::with_capacity(3);
+    #[cfg(target_os = "windows")]
+    {
+        let sys = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+            .join("System32");
+        if sys.join("nvcuda.dll").is_file() {
+            providers.push("cuda");
+        }
+        if sys.join("DirectML.dll").is_file() {
+            providers.push("directml");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if Path::new("/dev/nvidia0").exists() || Path::new("/dev/nvidiactl").exists() {
+            providers.push("cuda");
+        }
+    }
+    providers.push("cpu");
+    providers
+}
+
+fn model(dir: &Path, lang: &str) -> Result<(OfflineRecognizer, bool, &'static str)> {
     let mut c = OfflineRecognizerConfig::default();
     let m = &mut c.model_config;
-    m.provider = Some("cpu".into());
     m.num_threads = 4;
     let file = |name: &str| -> Result<Option<String>> {
         let p = dir.join(name);
@@ -79,13 +103,18 @@ fn model(dir: &Path, lang: &str) -> Result<(OfflineRecognizer, bool)> {
         m.whisper.language = Some(lang.split('-').next().unwrap_or("").to_string());
         m.whisper.task = Some("transcribe".into());
     }
-    let recognizer = OfflineRecognizer::create(&c).context("Cannot load ASR model")?;
-    Ok((recognizer, qwen))
+    for provider in candidate_providers() {
+        c.model_config.provider = Some(provider.into());
+        if let Some(recognizer) = OfflineRecognizer::create(&c) {
+            return Ok((recognizer, qwen, provider));
+        }
+    }
+    bail!("Cannot load ASR model")
 }
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let start = Instant::now();
-    let (m, qwen) = model(
+    let (m, qwen, provider) = model(
         Path::new(args.get(1).context("Model directory required")?),
         args.get(2).map_or("", String::as_str),
     )?;
@@ -93,7 +122,7 @@ fn main() -> Result<()> {
     writeln!(
         out,
         "{}",
-        serde_json::json!({"ready":true,"ms":start.elapsed().as_millis()})
+        serde_json::json!({"ready":true,"provider":provider,"ms":start.elapsed().as_millis()})
     )?;
     out.flush()?;
     let mut input = std::io::stdin().lock();

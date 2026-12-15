@@ -1,4 +1,12 @@
+#[cfg(feature = "mlx")]
+pub mod bpe;
 pub mod learn;
+#[cfg(feature = "mlx")]
+pub mod mel;
+#[cfg(feature = "mlx")]
+pub mod mlx_ffi;
+#[cfg(feature = "mlx")]
+pub mod qwen3_mlx;
 pub mod session;
 pub mod worker;
 pub mod writing;

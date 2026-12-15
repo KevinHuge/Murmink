@@ -1,14 +1,16 @@
 [package]
 name = "voice"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
+build = "build.rs"
 
 [dependencies]
 anyhow = "1"
 serde = {version="1",features=["derive"]}
 serde_json = "1"
 sherpa-onnx = {version="=2.0.4", optional=true}
+rustfft = {version="6", optional=true}
 hound = "3.5"
 reqwest={version="0.12",default-features=false,features=["rustls-tls","json","multipart"]}
 tokio={version="1",features=["rt-multi-thread","time","sync","macros","process","io-util"]}
@@ -17,7 +19,14 @@ pinyin = { version = "0.10", default-features = false, features = ["plain"] }
 
 [features]
 local = ["dep:sherpa-onnx"]
+mlx = ["dep:rustfft"]
+
 [[bin]]
 name = "voice-asr"
 path = "src/bin/asr.rs"
 required-features = ["local"]
+
+[[bin]]
+name = "voice-asr-mlx"
+path = "src/bin/asr_mlx.rs"
+required-features = ["mlx"]

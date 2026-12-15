@@ -12,9 +12,123 @@ use std::sync::{
 
 pub const PCM_RATE: usize = 16_000;
 
+pub struct CaptureSummary {
+    pub total_samples: usize,
+    pub fallback_pcm: Option<Vec<i16>>,
+}
+
 pub struct Mic {
     pub stop: SyncSender<()>,
-    pub result: tokio::sync::oneshot::Receiver<Result<Vec<i16>>>,
+    pub segments: tokio::sync::mpsc::UnboundedReceiver<Vec<i16>>,
+    pub done: tokio::sync::oneshot::Receiver<Result<CaptureSummary>>,
+}
+
+struct StreamResampler {
+    rate: usize,
+    resampler: Option<FftFixedInOut<f32>>,
+    buf: Vec<f32>,
+    delay_left: usize,
+    total_in: usize,
+    total_out: usize,
+}
+
+impl StreamResampler {
+    fn new(rate: usize) -> Result<Self> {
+        ensure!(rate > 0, "Invalid microphone sample rate");
+        let (resampler, delay_left) = if rate == PCM_RATE {
+            (None, 0)
+        } else {
+            let r = FftFixedInOut::<f32>::new(rate, PCM_RATE, 1024, 1)?;
+            let d = r.output_delay();
+            (Some(r), d)
+        };
+        Ok(Self {
+            rate,
+            resampler,
+            buf: Vec::new(),
+            delay_left,
+            total_in: 0,
+            total_out: 0,
+        })
+    }
+
+    fn quant(x: f32) -> i16 {
+        (x.clamp(-1.0, 1.0) * 32767.0) as i16
+    }
+
+    fn push(&mut self, samples: &[f32]) -> Result<Vec<i16>> {
+        self.total_in += samples.len();
+        let Some(r) = self.resampler.as_mut() else {
+            let out: Vec<i16> = samples.iter().map(|&x| Self::quant(x)).collect();
+            self.total_out += out.len();
+            return Ok(out);
+        };
+        self.buf.extend_from_slice(samples);
+        let size = r.input_frames_next();
+        let mut out = Vec::new();
+        while self.buf.len() >= size {
+            let block: Vec<f32> = self.buf.drain(..size).collect();
+            let produced = r.process(&[block], None)?;
+            Self::append_trimmed(
+                &mut self.delay_left,
+                &mut self.total_out,
+                &produced[0],
+                &mut out,
+            );
+        }
+        Ok(out)
+    }
+
+    fn flush(&mut self) -> Result<Vec<i16>> {
+        let Some(r) = self.resampler.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let target_total = self.total_in * PCM_RATE / self.rate;
+        let size = r.input_frames_next();
+        let mut out = Vec::new();
+        if !self.buf.is_empty() {
+            let mut block = std::mem::take(&mut self.buf);
+            block.resize(size, 0.0);
+            let produced = r.process(&[block], None)?;
+            Self::append_trimmed(
+                &mut self.delay_left,
+                &mut self.total_out,
+                &produced[0],
+                &mut out,
+            );
+        }
+        while self.total_out < target_total {
+            let produced = r.process(&[vec![0.0; size]], None)?;
+            Self::append_trimmed(
+                &mut self.delay_left,
+                &mut self.total_out,
+                &produced[0],
+                &mut out,
+            );
+        }
+        if self.total_out > target_total {
+            let excess = self.total_out - target_total;
+            out.truncate(out.len().saturating_sub(excess));
+            self.total_out = target_total;
+        }
+        Ok(out)
+    }
+
+    fn append_trimmed(
+        delay_left: &mut usize,
+        total_out: &mut usize,
+        samples: &[f32],
+        out: &mut Vec<i16>,
+    ) {
+        if *delay_left >= samples.len() {
+            *delay_left -= samples.len();
+            return;
+        }
+        let slice = &samples[*delay_left..];
+        *delay_left = 0;
+        out.extend(slice.iter().map(|&x| Self::quant(x)));
+        *total_out += slice.len();
+    }
 }
 
 pub fn devices() -> Vec<String> {
@@ -84,9 +198,10 @@ pub fn start(
     at_limit: impl Fn() + Send + 'static,
 ) -> Mic {
     let (stop, rx) = sync_channel(1);
-    let (tx, result) = tokio::sync::oneshot::channel();
+    let (seg_tx, segments) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, done) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
-        let run = || -> Result<Vec<i16>> {
+        let run = || -> Result<CaptureSummary> {
             #[cfg(target_os = "macos")]
             ensure!(
                 crate::platform::request_mic(),
@@ -115,8 +230,12 @@ pub fn start(
                 cpal::SampleFormat::U16 => stream::<u16>(&d, &c, frames, failed.clone())?,
                 _ => bail!("Unsupported sample format"),
             };
+            let mut resampler = StreamResampler::new(rate)?;
+            let mut segmenter = crate::vad::Segmenter::new();
+            let mut total_in = 0usize;
+            let mut has_signal = false;
+            let max_in = rate * 300;
             audio.play()?;
-            let mut all = Vec::new();
             let mut tick = std::time::Instant::now();
             let mut received = tick;
             while matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
@@ -126,36 +245,80 @@ pub fn start(
                 );
                 if let Ok(b) = queue.recv_timeout(std::time::Duration::from_millis(40)) {
                     received = std::time::Instant::now();
+                    let peak = b.iter().fold(0f32, |m, x| m.max(x.abs()));
+                    if peak > 0.0005 {
+                        has_signal = true;
+                    }
                     if tick.elapsed().as_millis() > 50 {
-                        level((b.iter().fold(0f32, |m, x| m.max(x.abs())) * 220.).min(100.) as u32);
+                        level((peak * 220.).min(100.) as u32);
                         tick = std::time::Instant::now()
                     }
-                    all.extend(b);
+                    let remain = max_in.saturating_sub(total_in);
+                    let slice = &b[..b.len().min(remain)];
+                    total_in += slice.len();
+                    let pcm16 = resampler.push(slice)?;
+                    if !pcm16.is_empty() {
+                        for seg in segmenter.push_samples(&pcm16) {
+                            let _ = seg_tx.send(seg);
+                        }
+                    }
                 }
                 ensure!(
                     received.elapsed().as_secs() < 5,
                     "No audio data from microphone"
                 );
-                if all.len() >= rate * 300 {
+                if total_in >= max_in {
                     at_limit();
                     break;
                 }
             }
             drop(audio);
             for b in queue.try_iter() {
-                all.extend(b)
+                if total_in >= max_in {
+                    break;
+                }
+                let remain = max_in.saturating_sub(total_in);
+                let slice = &b[..b.len().min(remain)];
+                if slice.iter().any(|v| v.abs() > 0.0005) {
+                    has_signal = true;
+                }
+                total_in += slice.len();
+                let pcm16 = resampler.push(slice)?;
+                if !pcm16.is_empty() {
+                    for seg in segmenter.push_samples(&pcm16) {
+                        let _ = seg_tx.send(seg);
+                    }
+                }
             }
-            all.truncate(rate * 300);
-            ensure!(all.iter().any(|v| v.abs() > 0.0005), "No microphone signal");
-            mono(&all, rate)
+            ensure!(total_in >= rate / 8, "Recording too short");
+            ensure!(has_signal, "No microphone signal");
+            let tail_pcm = resampler.flush()?;
+            if !tail_pcm.is_empty() {
+                for seg in segmenter.push_samples(&tail_pcm) {
+                    let _ = seg_tx.send(seg);
+                }
+            }
+            if let Some(last_seg) = segmenter.finish() {
+                let _ = seg_tx.send(last_seg);
+            }
+            let fallback_pcm = segmenter.take_fallback();
+            Ok(CaptureSummary {
+                total_samples: total_in * PCM_RATE / rate,
+                fallback_pcm,
+            })
         };
         let r = run();
+        drop(seg_tx);
         if let Err(e) = &r {
             fail(e.to_string())
         }
         let _ = tx.send(r);
     });
-    Mic { stop, result }
+    Mic {
+        stop,
+        segments,
+        done,
+    }
 }
 // Downmix as frames arrive, so multi-channel exports need only one mono buffer.
 pub fn read_wav(path: std::path::PathBuf) -> Result<Vec<i16>> {

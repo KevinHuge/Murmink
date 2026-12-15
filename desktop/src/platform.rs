@@ -1,7 +1,7 @@
 //! A target is captured on hotkey down and consumed at most once on the UI thread.
 #[cfg(target_os = "macos")]
 mod os {
-    use std::ffi::{c_char, CStr, CString};
+    use std::ffi::{c_char, c_void, CStr, CString};
     extern "C" {
         fn vi_permission(ask: i32) -> i32;
         fn vi_capture() -> i32;
@@ -11,6 +11,18 @@ mod os {
         fn vi_reset();
         fn vi_grab_text() -> *mut c_char;
         fn vi_free_string(p: *mut c_char);
+        fn vi_show_hud(nswindow: *mut c_void);
+        fn vi_hide_hud(nswindow: *mut c_void);
+    }
+    pub fn show_hud(hud: &tauri::WebviewWindow) {
+        if let Ok(ptr) = hud.ns_window() {
+            unsafe { vi_show_hud(ptr) };
+        }
+    }
+    pub fn hide_hud(hud: &tauri::WebviewWindow) {
+        if let Ok(ptr) = hud.ns_window() {
+            unsafe { vi_hide_hud(ptr) };
+        }
     }
     pub fn request_mic() -> bool {
         unsafe { vi_request_mic() != 0 }
@@ -112,6 +124,12 @@ mod os {
     pub fn grab_text() -> Option<String> {
         None
     }
+    pub fn show_hud(hud: &tauri::WebviewWindow) {
+        let _ = hud.show();
+    }
+    pub fn hide_hud(hud: &tauri::WebviewWindow) {
+        let _ = hud.hide();
+    }
 }
 #[cfg(target_os = "linux")]
 mod os {
@@ -131,6 +149,12 @@ mod os {
     }
     pub fn grab_text() -> Option<String> {
         None
+    }
+    pub fn show_hud(hud: &tauri::WebviewWindow) {
+        let _ = hud.show();
+    }
+    pub fn hide_hud(hud: &tauri::WebviewWindow) {
+        let _ = hud.hide();
     }
 }
 pub use os::*;

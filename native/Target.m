@@ -6,19 +6,54 @@
 #import <string.h>
 #import <unistd.h>
 
-// Two-tier macOS insertion & text reading.
-// Tier 1: Direct AXSelectedText write on verified native Cocoa controls (zero clipboard touch).
-// Tier 2: Clipboard-preserving synthetic Cmd+V for Electron / browser / custom editors when
-//         the frontmost app hasn't changed and the focused control isn't a password field.
+// Two-tier macOS insertion, non-focusing floating HUD, and text reading.
+// Tier 1: Direct AXSelectedText write on verified native Cocoa controls with post-write verification.
+// Tier 2: Clipboard-preserving synthetic Cmd+V (private CGEventSource, settle delay, 900 ms safe restore)
+//         for browsers, Electron, chat apps, terminals, and controls that silently ignore AX writes.
 static AXUIElementRef held = NULL;
 static CFRange range;
 static NSUInteger fingerprint = 0;
 static NSUInteger textLength = 0;
 static pid_t pid = 0;
 static int captureMode = 0; // 0 = none, 1 = AX direct, 2 = paste fallback
+static BOOL isTerminalApp = NO;
 
 static const CGEventFlags kModMask =
     kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift | kCGEventFlagMaskCommand;
+
+// --------------------------------------------------------------------------- Non-focusing floating HUD
+
+void vi_show_hud(void *nswindow) {
+    if (!nswindow) return;
+    NSWindow *w = (__bridge NSWindow *)nswindow;
+    void (^work)(void) = ^{
+        w.ignoresMouseEvents = YES;
+        w.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
+                               NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        w.level = NSStatusWindowLevel;
+        [w orderFrontRegardless];
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), work);
+    }
+}
+
+void vi_hide_hud(void *nswindow) {
+    if (!nswindow) return;
+    NSWindow *w = (__bridge NSWindow *)nswindow;
+    void (^work)(void) = ^{
+        [w orderOut:nil];
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), work);
+    }
+}
+
+// --------------------------------------------------------------------------- Accessibility helpers
 
 static id attr(AXUIElementRef el, CFStringRef key) {
     CFTypeRef result = NULL;
@@ -60,6 +95,7 @@ void vi_reset(void) {
     pid = 0;
     fingerprint = 0;
     textLength = 0;
+    isTerminalApp = NO;
 }
 
 int vi_permission(int ask) {
@@ -91,15 +127,22 @@ static void waitForModifiersRelease(int maxMs) {
     }
 }
 
+// Use a Private event source so lingering physical modifiers (Ctrl/Option/Shift)
+// never combine with our synthetic Cmd+V / Cmd+C.
 static void postCommandKey(CGKeyCode keycode) {
-    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
-    for (int i = 0; i < 2; i++) {
-        CGEventRef ev = CGEventCreateKeyboardEvent(src, keycode, i == 0);
-        if (ev) {
-            CGEventSetFlags(ev, kCGEventFlagMaskCommand);
-            CGEventPost(kCGHIDEventTap, ev);
-            CFRelease(ev);
-        }
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    CGEventRef down = CGEventCreateKeyboardEvent(src, keycode, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(src, keycode, false);
+    if (down) {
+        CGEventSetFlags(down, kCGEventFlagMaskCommand);
+        CGEventPost(kCGHIDEventTap, down);
+        CFRelease(down);
+    }
+    usleep(15 * 1000);
+    if (up) {
+        CGEventSetFlags(up, kCGEventFlagMaskCommand);
+        CGEventPost(kCGHIDEventTap, up);
+        CFRelease(up);
     }
     if (src) CFRelease(src);
 }
@@ -109,6 +152,7 @@ static NSArray<NSDictionary<NSPasteboardType, NSData *> *> *snapshotPasteboard(N
     for (NSPasteboardItem *item in pb.pasteboardItems) {
         NSMutableDictionary *dict = [NSMutableDictionary dictionary];
         for (NSPasteboardType type in item.types) {
+            if ([type isEqualToString:@"org.nspasteboard.TransientType"]) continue;
             NSData *data = [item dataForType:type];
             if (data) dict[type] = [data copy];
         }
@@ -132,7 +176,7 @@ static void restorePasteboard(NSPasteboard *pb, NSArray<NSDictionary<NSPasteboar
 }
 
 static int pasteWithRestore(NSString *text) {
-    waitForModifiersRelease(250);
+    waitForModifiersRelease(450);
     NSPasteboard *pb = NSPasteboard.generalPasteboard;
     NSArray<NSDictionary<NSPasteboardType, NSData *> *> *saved = snapshotPasteboard(pb);
     [pb clearContents];
@@ -144,8 +188,10 @@ static int pasteWithRestore(NSString *text) {
         return 0;
     }
     NSInteger change = pb.changeCount;
+    // Allow pboard and Electron / browser apps to observe the updated pasteboard before Cmd+V.
+    usleep(35 * 1000);
     postCommandKey(9); // 'v'
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(600 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(900 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
         if (pb.changeCount == change) {
             restorePasteboard(pb, saved);
         }
@@ -159,18 +205,20 @@ int vi_capture(void) {
     NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (!app) return 0;
     pid_t frontPid = app.processIdentifier;
+    if (frontPid == getpid()) return 0;
+
     NSString *bundle = app.bundleIdentifier.lowercaseString ?: @"";
-    if (frontPid == getpid() || [bundle containsString:@"terminal"] || [bundle containsString:@"iterm"] ||
-        [bundle containsString:@"ghostty"] || [bundle containsString:@"warp"]) {
-        return 0;
-    }
+    isTerminalApp = [bundle containsString:@"terminal"] || [bundle containsString:@"iterm"] ||
+                    [bundle containsString:@"ghostty"] || [bundle containsString:@"warp"] ||
+                    [bundle containsString:@"alacritty"] || [bundle containsString:@"wezterm"];
+
     AXUIElementRef el = focusForPid(frontPid);
     if (el && [attr(el, kAXSubroleAttribute) isEqual:@"AXSecureTextField"]) {
         CFRelease(el);
         return -1;
     }
     pid = frontPid;
-    if (el && selection(el, &range, &fingerprint, &textLength)) {
+    if (!isTerminalApp && el && selection(el, &range, &fingerprint, &textLength)) {
         Boolean writable = false;
         if (AXUIElementIsAttributeSettable(el, kAXSelectedTextAttribute, &writable) == kAXErrorSuccess && writable) {
             held = el;
@@ -179,7 +227,7 @@ int vi_capture(void) {
         }
     }
     if (el) CFRelease(el);
-    // Tier 2 fallback: Electron, browsers, and custom editors that don't expose writable AXSelectedText.
+    // Tier 2 fallback: browsers, Electron, chat apps, terminals, and custom editors.
     captureMode = 2;
     return 1;
 }
@@ -189,7 +237,13 @@ int vi_write(const char *utf8) {
     NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (!app || pid != app.processIdentifier) return 0;
     NSString *s = [NSString stringWithUTF8String:utf8];
-    if (!s) return 0;
+    if (!s || s.length == 0) return 0;
+
+    // Never paste trailing newlines into a terminal (which could execute a command).
+    if (isTerminalApp) {
+        s = [s stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+        if (s.length == 0) return 0;
+    }
 
     if (captureMode == 1 && held) {
         AXUIElementRef current = focusForPid(pid);
@@ -198,14 +252,32 @@ int vi_write(const char *utf8) {
         CFRange now;
         NSUInteger hash = 0;
         NSUInteger len = 0;
-        if (!same || !selection(held, &now, &hash, &len) || hash != fingerprint || len != textLength ||
-            now.location != range.location || now.length != range.length) {
-            return 0;
+        if (same && selection(held, &now, &hash, &len) && hash == fingerprint && len == textLength &&
+            now.location == range.location && now.length == range.length) {
+            if (AXUIElementSetAttributeValue(held, kAXSelectedTextAttribute, (__bridge CFStringRef)s) ==
+                kAXErrorSuccess) {
+                // Verify the write actually took effect (Electron/Chromium/WeChat can return
+                // kAXErrorSuccess while silently doing nothing).
+                CFRange afterRange;
+                NSUInteger afterHash = 0;
+                NSUInteger afterLen = 0;
+                NSUInteger expectedLen = textLength - (NSUInteger)range.length + s.length;
+                if (selection(held, &afterRange, &afterHash, &afterLen) &&
+                    (afterLen == expectedLen && (afterLen != textLength || afterHash != fingerprint))) {
+                    return 1;
+                }
+            }
+            // Control rejected or silently ignored AX write: fall back to clipboard-preserving paste.
+            return pasteWithRestore(s);
         }
-        if (AXUIElementSetAttributeValue(held, kAXSelectedTextAttribute, (__bridge CFStringRef)s) == kAXErrorSuccess) {
-            return 1;
+        // Focus/selection changed inside the same app (e.g., cursor blink or re-render):
+        // verify it's not a password field, then fall back to paste rather than dropping the dictation.
+        AXUIElementRef checkEl = focusForPid(pid);
+        if (checkEl) {
+            BOOL secure = [attr(checkEl, kAXSubroleAttribute) isEqual:@"AXSecureTextField"];
+            CFRelease(checkEl);
+            if (secure) return 0;
         }
-        // Control claimed settable but rejected the write: fall back to clipboard-preserving paste.
         return pasteWithRestore(s);
     }
 
@@ -233,7 +305,8 @@ char *vi_grab_text(void) {
         }
         id sel = attr(el, kAXSelectedTextAttribute);
         if ([sel isKindOfClass:NSString.class]) {
-            NSString *trimmed = [(NSString *)sel stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            NSString *trimmed =
+                [(NSString *)sel stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
             if (trimmed.length > 0) {
                 CFRelease(el);
                 return strdup([(NSString *)sel UTF8String]);
@@ -241,7 +314,8 @@ char *vi_grab_text(void) {
         }
         id val = attr(el, kAXValueAttribute);
         if ([val isKindOfClass:NSString.class]) {
-            NSString *trimmed = [(NSString *)val stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            NSString *trimmed =
+                [(NSString *)val stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
             if (trimmed.length > 0) {
                 CFRelease(el);
                 return strdup([(NSString *)val UTF8String]);
@@ -249,7 +323,6 @@ char *vi_grab_text(void) {
         }
         CFRelease(el);
     }
-    // Fallback for Electron / browsers: copy current selection via synthetic Cmd+C, then restore pasteboard.
     waitForModifiersRelease(500);
     NSPasteboard *pb = NSPasteboard.generalPasteboard;
     NSArray<NSDictionary<NSPasteboardType, NSData *> *> *saved = snapshotPasteboard(pb);

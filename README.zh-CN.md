@@ -38,8 +38,8 @@ Murmink（取自 *murmur* 与 *ink*）让口述直接成为顺手的文字：按
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>语音识别（ASR）· 本机与云端自由切换</strong><br><br>
-      离线可使用 Qwen3-ASR（0.6B / 1.7B，自动识别中英混说）、macOS 26+ 原生 Apple Speech，或在应用内检索 Hugging Face / ModelScope 上的兼容 ONNX 仓库、导入本地目录；也可以接入任意 OpenAI 兼容的云端转写 API，首页一键切换。
+      <strong>语音识别（ASR）· 本机 GPU 与云端自由切换</strong><br><br>
+      默认采用 <strong>Qwen3-ASR 1.7B</strong>（首次启动若本地缺失自动下载），同时提供 0.6B 与 macOS 26+ Apple Speech 作为备选。Apple 芯片 Mac 内置 MLX GPU 原生加速（免配 Python），Windows / Linux 自动检测本地 GPU 并在无独显时回退 CPU；也支持在线检索导入兼容模型或接入任意 OpenAI 兼容云端转写 API，首页一键切换。
     </td>
     <td width="50%" valign="top">
       <strong>文字整理（LLM）· 本地、云端或不改写</strong><br><br>
@@ -52,14 +52,14 @@ Murmink（取自 *murmur* 与 *ink*）让口述直接成为顺手的文字：按
       所有文字模型共用一份开放编辑的「改写提示词」（支持最多 6000 字符，随时恢复默认）。保留口语感、整理成会议纪要，或约定中英空格与标点习惯，规则由你自己定义，原文单独发送，无需手工拼模板变量。
     </td>
     <td width="50%" valign="top">
-      <strong>会长期演进的个人词典</strong><br><br>
-      开启后词表作为拼写先验发送给改写模型，发音或拼写相近时优先纠正。听写后修改错字并点击「纠错学习」（或从 macOS 菜单栏选择 <code>Learn last correction</code>），Murmink 会通过拼音与辅音近音过滤，自动把同音专有名词记入词典，忽略普通改口。
+      <strong>会长期演进的个人词典（直通 ASR + LLM）</strong><br><br>
+      词表同时作用于两个阶段：本机识别时直接作为热词上下文送入 ASR，从听写第一步就提高专有名词命中率；开启文字整理时再作为拼写先验辅助校对。修改错字后点「纠错学习」（或 macOS 菜单栏 <code>Learn last correction</code>），通过拼音与辅音近音过滤自动把专有名词记入词典，忽略普通改口。
     </td>
   </tr>
 </table>
 
 <p>
-  <strong>两级写回与失败保底</strong> — macOS 授予辅助功能后，优先通过原生 Accessibility 直写输入框（不触碰剪贴板）；面对浏览器、Electron、聊天软件等不支持直写的应用，在不切走窗口且非密码框的前提下，自动降级为「快照原剪贴板 → 瞬时粘贴 → 恢复原剪贴板」。改写失败时保留原文可随时复制，点「重新整理」直接复用已有转写，无需重录。
+  <strong>实时 VAD 边说边转、两级写回与失败保底</strong> — 内置 <code>earshot</code> 纯 Rust 实时 VAD，在说话过程中流式重采样并自动裁剪静音，说完一句即在后台识别，停录后只需等待最后一点尾句。macOS 授予辅助功能后，优先通过原生 Accessibility 直写输入框（不触碰剪贴板）；面对浏览器、Electron、聊天软件等不支持直写的应用，在不切走窗口且非密码框的前提下，自动降级为「快照原剪贴板 → 瞬时粘贴 → 恢复原剪贴板」。改写失败时保留原文可随时复制，点「重新整理」直接复用已有转写，无需重录。
 </p>
 
 | 组合方式 | 语音识别（ASR） | 文字整理（LLM） | 适合场景 |
@@ -99,20 +99,20 @@ Murmink（取自 *murmur* 与 *ink*）让口述直接成为顺手的文字：按
 
 ### 日常流程
 
-1. **选择模型组合**：在「模型库」启用本机语音模型或 Ollama，或在「API 连接」添加云端转写与文字模型，之后在首页直接切换。
+1. **开箱即用**：默认选中 **Qwen3-ASR 1.7B**，本地未下载时自动拉取；也可在「模型库」切换 0.6B / Apple Speech / 本机 Ollama，或在「API 连接」添加云端接口，之后在首页随时切换。
 2. **随时开口**：在编辑器中按 <kbd>Ctrl</kbd> + <kbd>Option</kbd> + <kbd>Space</kbd> 开始，再按一次结束（Windows / Linux X11 为 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd>）；可在「快捷键」修改组合键或切为按住说话。
-3. **写回与纠错**：停止说话后自动识别并写回当前光标位置。可在结果区切换对照原文，或点击「纠错学习」持续丰富个人词典。
+3. **边说边转、写回与纠错**：实时 VAD 自动去静音并分段后台识别，停录后迅速写回当前光标位置。可在结果区对照原文，或点击「纠错学习」持续丰富个人词典。
 
 ### 平台支持与构建
 
 | 平台 | 当前状态 |
 | --- | --- |
-| macOS 14+ · Apple 芯片 | 支持本地 DMG 与源码构建；允许辅助功能后支持原生 AX + 无痕剪贴板两级写回 |
+| macOS 14+ · Apple 芯片 | 自包含 DMG 与源码构建，内置 MLX GPU 原生加速；允许辅助功能后支持原生 AX + 无痕剪贴板两级写回 |
 | macOS 14+ · Intel | 支持交叉编译 DMG 与源码构建 |
-| Windows x64 | 实验性支持；自动写入目前限原生 Edit / RichEdit 控件 |
-| Linux x64 | 实验性支持；支持预览与手动复制，Wayland 需自行绑定系统快捷键 |
+| Windows x64 | 实验性支持；自动检测本地 GPU（CUDA / DirectML）并安全回退 CPU；自动写入目前限原生 Edit / RichEdit 控件 |
+| Linux x64 | 实验性支持；自动检测 NVIDIA GPU 并安全回退 CPU；支持预览与手动复制，Wayland 需自行绑定系统快捷键 |
 
-从源码构建需要稳定版 Rust、Node.js 24 与 pnpm 11（macOS 编译 Apple Speech 适配器另需 Swift 6.2 与 macOS 26 SDK，产物可在 macOS 14+ 运行）：
+从源码构建需要稳定版 Rust、Node.js 24 与 pnpm 11（Apple 芯片 macOS 另需 `brew install mlx-c` 以打包 GPU 推理后端；macOS 编译 Apple Speech 适配器另需 Swift 6.2 与 macOS 26 SDK，产物可在 macOS 14+ 运行）：
 
 ```bash
 pnpm install --frozen-lockfile
@@ -125,14 +125,14 @@ macOS 打开 `target/release/Murmink.app`；Windows 与 Linux 运行 `target/rel
 
 - **录音不落盘**：麦克风音频仅在内存中完成重采样与识别，从不写入磁盘。
 - **不静默上云**：离线识别不需要账号或 API 密钥，本地失败不会自动切到云端；只有主动选择云端接口时数据才会发往对应服务端。
-- **历史与凭据隔离**：文字历史默认关闭，开启后以本地 SQLite 存放在 `history.db`（支持 7 天 / 30 天自动清理）；API 密钥交由系统钥匙串 / 凭据库保管。
+- **历史与凭据隔离**：文字历史默认关闭，开启后以本地 SQLite 存放在 `history.db`（支持 7 天 / 30 天自动清理）；API 密钥单独保存在仅当前用户可读（`0600`）的本地凭据文件 `credentials.json` 中，不触发钥匙串反复弹窗。
 
 ## 项目结构
 
 ```text
 murmink/
-├── crates/voice/     # 会话状态机、离线识别协议、HTTP 改写校验与纠错词典学习
-├── desktop/          # Tauri 后端：麦克风采样、模型下载与复用、历史、统计与凭据库
+├── crates/voice/     # 会话状态机、MLX GPU / ONNX 离线识别引擎、HTTP 改写校验与词典学习
+├── desktop/          # Tauri 后端：流式麦克风 + earshot VAD、模型池、历史、统计与凭据库
 ├── native/           # macOS Swift SpeechAnalyzer 适配器与两级写入桥接
 ├── ui/               # React + TypeScript 桌面界面、双语与三套主题
 ├── scripts/          # 跨平台构建、打包校验、图标生成与界面测试脚本

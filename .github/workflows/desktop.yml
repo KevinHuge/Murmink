@@ -30,6 +30,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
+      - if: runner.os == 'macOS'
+        run: brew install mlx-c
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update

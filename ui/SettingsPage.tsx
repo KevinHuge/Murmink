@@ -189,8 +189,8 @@ export function SettingsPage({
         <b>{t("隐私", "Privacy")}</b>
         <p>
           {t(
-            "听写统计保存在本机。在「历史记录」可选择是否保存听写文字及保留时间。应用不保存录音，API 密钥由系统凭据库保管。第三方服务有各自的保留政策。",
-            "Activity counters stay on this device. Choose whether and how long to keep transcripts under History. Audio is never saved. API keys use the system credential store. Provider retention policies apply.",
+            "听写统计保存在本机。在「历史记录」可选择是否保存听写文字及保留时间。应用不保存录音，API 密钥以仅当前用户可读的本地凭据文件（0600）单独保管。第三方服务有各自的保留政策。",
+            "Activity counters stay on this device. Choose whether and how long to keep transcripts under History. Audio is never saved. API keys are stored separately in a user-only (0600) local credentials file. Provider retention policies apply.",
           )}
         </p>
       </section>

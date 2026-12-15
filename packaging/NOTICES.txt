@@ -9,6 +9,9 @@ Radix Primitives: https://github.com/radix-ui/primitives (MIT)
 Lucide: https://lucide.dev/license (ISC and MIT)
 sherpa-onnx: https://github.com/k2-fsa/sherpa-onnx (Apache-2.0)
 ONNX Runtime: https://github.com/microsoft/onnxruntime (MIT)
+MLX & MLX-C: https://github.com/ml-explore/mlx (MIT)
+earshot (Rust crate): https://github.com/pykeio/earshot (MIT or Apache-2.0)
+rustfft (Rust crate): https://github.com/ejmahler/RustFFT (MIT or Apache-2.0)
 pinyin (Rust crate): https://github.com/mozillazg/rust-pinyin (MIT)
 
 The source distribution lists resolved Rust and JavaScript dependencies in

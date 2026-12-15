@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, copyFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, copyFileSync, renameSync, rmSync, chmodSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
@@ -43,7 +43,30 @@ function build(...args) {
     process.env.VOICE_BUILD_CWD || root,
   );
 }
+function findMlxLibs() {
+  if (!mac || intel || arch !== "arm64") return null;
+  const mlxcDirs = [
+    process.env.MLX_C_DIR && join(process.env.MLX_C_DIR, "lib"),
+    process.env.MLX_C_DIR,
+    "/opt/homebrew/opt/mlx-c/lib",
+    "/usr/local/opt/mlx-c/lib",
+  ].filter(Boolean);
+  const mlxDirs = [
+    process.env.MLX_DIR && join(process.env.MLX_DIR, "lib"),
+    process.env.MLX_DIR,
+    "/opt/homebrew/opt/mlx/lib",
+    "/usr/local/opt/mlx/lib",
+  ].filter(Boolean);
+  const mlxcDir = mlxcDirs.find((d) => existsSync(join(d, "libmlxc.dylib")));
+  const mlxDir = mlxDirs.find((d) => existsSync(join(d, "libmlx.dylib")));
+  if (!mlxcDir || !mlxDir) return null;
+  return { mlxcDir, mlxDir };
+}
+const mlxLibs = findMlxLibs();
 build("-p", "voice", "--features", "local", "--bin", "voice-asr");
+if (mlxLibs) {
+  build("-p", "voice", "--features", "mlx", "--bin", "voice-asr-mlx");
+}
 build("-p", "voice-input");
 if (mac) {
   run("swiftc", [
@@ -60,11 +83,82 @@ if (mac) {
   const bin = join(contents, "MacOS");
   const resources = join(contents, "Resources");
   for (const dir of [bin, resources]) mkdirSync(dir, { recursive: true });
-  for (const name of ["voice-input", "voice-asr", "apple-speech"]) {
+  const binaries = ["voice-input", "voice-asr", "apple-speech"];
+  if (mlxLibs) binaries.push("voice-asr-mlx");
+  for (const name of binaries) {
     // Replacing the inode keeps an already-running copy intact.
     const dest = join(bin, name);
     copyFileSync(join(out, name), dest + ".new");
     renameSync(dest + ".new", dest);
+  }
+  const bundledDylibs = [];
+  if (mlxLibs) {
+    const mlxBundleDir = join(resources, "mlx");
+    mkdirSync(mlxBundleDir, { recursive: true });
+    for (const stale of ["libmlxc.dylib", "libmlx.dylib", "libjaccl.dylib", "mlx.metallib"]) {
+      rmSync(join(bin, stale), { force: true });
+    }
+    rmSync(join(resources, "mlx.metallib"), { force: true });
+    const libsToCopy = [
+      [join(mlxLibs.mlxcDir, "libmlxc.dylib"), "libmlxc.dylib"],
+      [join(mlxLibs.mlxDir, "libmlx.dylib"), "libmlx.dylib"],
+    ];
+    if (existsSync(join(mlxLibs.mlxDir, "libjaccl.dylib"))) {
+      libsToCopy.push([join(mlxLibs.mlxDir, "libjaccl.dylib"), "libjaccl.dylib"]);
+    }
+    if (existsSync(join(mlxLibs.mlxDir, "mlx.metallib"))) {
+      const dest = join(mlxBundleDir, "mlx.metallib");
+      copyFileSync(join(mlxLibs.mlxDir, "mlx.metallib"), dest + ".new");
+      chmodSync(dest + ".new", 0o644);
+      renameSync(dest + ".new", dest);
+    }
+    for (const [src, name] of libsToCopy) {
+      const dest = join(mlxBundleDir, name);
+      copyFileSync(src, dest + ".new");
+      chmodSync(dest + ".new", 0o755);
+      renameSync(dest + ".new", dest);
+      bundledDylibs.push(dest);
+    }
+    // Rewrite Homebrew absolute paths to @loader_path / @executable_path so Murmink.app is 100% self-contained.
+    const rewrite = (target, from, to) => {
+      try {
+        execFileSync("install_name_tool", ["-change", from, to, target], {
+          stdio: "ignore",
+        });
+      } catch {
+        // Ignore if reference not present.
+      }
+    };
+    const mlxcPath = join(mlxBundleDir, "libmlxc.dylib");
+    const mlxPath = join(mlxBundleDir, "libmlx.dylib");
+    const workerPath = join(bin, "voice-asr-mlx");
+    run("install_name_tool", ["-id", "@loader_path/libmlxc.dylib", mlxcPath]);
+    run("install_name_tool", ["-id", "@loader_path/libmlx.dylib", mlxPath]);
+    rewrite(
+      mlxcPath,
+      join(mlxLibs.mlxDir, "libmlx.dylib"),
+      "@loader_path/libmlx.dylib",
+    );
+    rewrite(
+      mlxcPath,
+      "/opt/homebrew/opt/mlx/lib/libmlx.dylib",
+      "@loader_path/libmlx.dylib",
+    );
+    rewrite(
+      workerPath,
+      join(mlxLibs.mlxcDir, "libmlxc.dylib"),
+      "@executable_path/../Resources/mlx/libmlxc.dylib",
+    );
+    rewrite(
+      workerPath,
+      "/opt/homebrew/opt/mlx-c/lib/libmlxc.dylib",
+      "@executable_path/../Resources/mlx/libmlxc.dylib",
+    );
+    if (existsSync(join(mlxBundleDir, "libjaccl.dylib"))) {
+      const jacclPath = join(mlxBundleDir, "libjaccl.dylib");
+      run("install_name_tool", ["-id", "@loader_path/libjaccl.dylib", jacclPath]);
+      rewrite(mlxPath, "@rpath/libjaccl.dylib", "@loader_path/libjaccl.dylib");
+    }
   }
   copyFileSync(join(root, "native/Info.plist"), join(contents, "Info.plist"));
   copyFileSync(
@@ -76,7 +170,12 @@ if (mac) {
     join(root, "packaging/NOTICES.txt"),
     join(resources, "NOTICES.txt"),
   );
-  for (const helper of ["voice-asr", "apple-speech"]) {
+  for (const dylib of bundledDylibs) {
+    run("codesign", ["--force", "--sign", "-", dylib]);
+  }
+  const helpers = ["voice-asr", "apple-speech"];
+  if (mlxLibs) helpers.push("voice-asr-mlx");
+  for (const helper of helpers) {
     run("codesign", ["--force", "--sign", "-", join(bin, helper)]);
   }
   run("codesign", ["--force", "--sign", "-", bundle]);

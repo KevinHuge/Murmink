@@ -22,7 +22,7 @@ async fn main() -> Result<()> {
         language: "zh-CN".into(),
     })
     .await?;
-    let raw = w.recognize(&pcm).await?;
+    let raw = w.recognize(&pcm, "").await?;
     ensure!(!raw.is_empty(), "No speech");
     for protocol in [Protocol::Openai, Protocol::Anthropic] {
         let c = Connection {

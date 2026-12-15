@@ -4,8 +4,8 @@
 
 ## 第一次听写
 
-1. 打开「模型库 → 语音识别」。macOS 26 及以上可用 Apple Speech，它跟随系统语言并需要已安装的对应语音资源。界面语言只影响界面文字。中英混说建议试用 Qwen3-ASR 1.7B，内存有限时可选 0.6B。远端转写不指定语言，由服务端处理。
-2. 两种 Qwen3-ASR 离线模型均可自动检测语言。0.6B 约 879 MB，1.7B 约 2.40 GB。点击「下载」，完成后点「使用」即可切换。听写期间请等任务结束再切换。0.6B 来自 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)，1.7B 是 [Hugging Face 社区转换版](https://huggingface.co/thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8)。其他兼容 ONNX 模型可通过「导入目录」选用，文件要求见下方 [模型格式与许可](#模型格式与许可)。
+1. 首次启动默认选中 **Qwen3-ASR 1.7B**，若本机尚未下载会自动开始下载（可随时暂停或续传）。也可以在「模型库 → 语音识别」切换到 Qwen3-ASR 0.6B，或在 macOS 26 及以上选择系统内置的 Apple Speech 作为备选（Apple Speech 跟随系统语言并需要已安装的对应语音资源）。远端转写不指定语言，由服务端处理。
+2. 两种 Qwen3-ASR 离线模型均可自动检测语言并支持中英混说。Apple 芯片 Mac 内置 MLX GPU 加速（1.7B 约 1.61 GB，0.6B 约 1.01 GB，来自 `mlx-community` 量化版并校验 SHA-256）；Windows / Linux / Intel Mac 使用 ONNX 权重（0.6B 约 879 MB，1.7B 约 2.40 GB），其中 Windows / Linux 自动检测本地 GPU（CUDA / DirectML）并在无独显时回退 CPU。其他兼容 MLX 或 ONNX 模型可通过「导入目录」选用，文件要求见下方 [模型格式与许可](#模型格式与许可)。
 3. 回到「语音输入」，点击「开始听写」，按系统提示允许麦克风。说完点击「结束录音」。这里也可以「导入 WAV」做预览，不需要麦克风权限。
 4. 在编辑器中把光标放好，按 **Control + Option + 空格** 开始，再按一次结束。在 Windows 或 Linux X11 上使用 **Ctrl + Alt + 空格**。可在「快捷键」切换为按住说话。录音中或处理时可以取消。全局 Esc 不可用时，使用窗口中的取消按钮。
 5. macOS 如需自动写回，请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Murmink。原生输入框优先使用 Accessibility 直接写入（不触碰剪贴板）；浏览器、Electron、聊天软件等不支持直写的应用，在不切走窗口且非密码框的前提下，自动降级为「暂存原剪贴板 → 粘贴 → 恢复原剪贴板」。未授权或切换窗口时，使用结果旁的「复制」。若重新构建应用导致授权失效，请检查权限列表中的应用路径。
@@ -73,11 +73,9 @@
 - 在「偏好设置 → 外观」切换雾蓝、潮汐和夜航三种配色。
 - 在「模型库 → 文字改写」可选择已配置的接口，也可接入单独安装的 [Ollama](https://ollama.com/download)。检测到本机服务后可下载推荐模型，也可选择服务已有的模型。下载前请查看相应权重许可和磁盘需求。
 
-## 钥匙串授权
+## 凭据保管
 
-同一次运行中，每个连接按协议和地址分别读取密钥，成功读取后在进程内存中复用。更换地址或协议需要重新填写密钥。拒绝授权后，听写不会反复请求访问。需要重试时可在「API 连接」编辑该连接并点击「测试连接」，会发送内置样例，可能计费。若在应用外更换密钥，请重启应用。
-
-macOS 选择「允许」仅同意本次访问。重启或重新构建应用后首次使用仍可能询问授权。参见 [Apple 的钥匙串访问说明](https://support.apple.com/guide/mac-help/kychn002/mac)和[应用变更后的授权说明](https://support.apple.com/guide/keychain-access/kyca1331/mac)。
+API 密钥按连接 ID、协议和服务地址的哈希隔离，保存在应用数据目录下仅当前用户可读（`0600`）的独立文件 `credentials.json` 中，不写入 `settings.db`，也不会在重新构建或升级应用后反复弹出 macOS 钥匙串密码框。更换地址或协议后需要重新填写密钥。
 
 ## 接入模型
 
@@ -87,8 +85,8 @@ macOS 选择「允许」仅同意本次访问。重启或重新构建应用后�
 
 - **语音**　只有启用远端转写才会把整段录音发送到指定端点。本地识别失败不会切换到云服务。
 - **文字**　开启模型改写时发送转写文本。个人词典默认不附送，开启后作为拼写先验发送最多 80 个去重词条（发音或拼写相近时优先采用）。改写超时、服务限流、内容截断、复读循环或模型答非所问时，停止自动写入并保留原文与错误原因，可以复制原文或点击「重新整理」。
-- **存储**　应用不保存音频。听写文字是否留存由「历史记录」开关控制。设置、提示词、个人词典、模型名、服务地址保存在本地 SQLite。密钥交给系统凭据库，变更地址或协议后需重新输入。不要把密钥附在 URL 中。取消不能撤回已经发送的请求。
-- **限制**　结束录音后再识别，单次最多 5 分钟。改写检查属于启发式规则，重要内容请复核。系统无法可靠识别所有敏感输入框，避免口述密码。Linux 当前依靠结果预览和手动复制。Wayland 可在应用运行时绑定系统快捷键到可执行文件的绝对路径并带上 `--toggle`。
+- **存储**　应用不保存音频。听写文字是否留存由「历史记录」开关控制。设置、提示词、个人词典、模型名、服务地址保存在本地 SQLite。API 密钥单独保存在仅当前用户可读（`0600`）的 `credentials.json` 中，变更地址或协议后需重新输入。不要把密钥附在 URL 中。取消不能撤回已经发送的请求。
+- **限制**　录音期间通过实时 `earshot` VAD 裁剪静音并分段后台识别，单次录音最长 5 分钟。改写检查属于启发式规则，重要内容请复核。系统无法可靠识别所有敏感输入框，避免口述密码。Linux 当前依靠结果预览和手动复制。Wayland 可在应用运行时绑定系统快捷键到可执行文件的绝对路径并带上 `--toggle`。
 
 ## 定位问题
 
@@ -103,9 +101,10 @@ macOS 选择「允许」仅同意本次访问。重启或重新构建应用后�
 
 ## 模型格式与许可
 
-项目代码采用 [MIT 许可](../LICENSE)。内置的 Qwen3-ASR 0.6B 压缩包来自 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)，1.7B ONNX 转换版来自 [thieunv-asilla on Hugging Face](https://huggingface.co/thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8/tree/69eb686fd94a4a865bb5340a3d6ac0d7f1fec0d5)。原始模型权重条款请见 [Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) 与 [Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)。
+项目代码采用 [MIT 许可](../LICENSE)。Apple 芯片 Mac 内置的 Qwen3-ASR 权重来自 Hugging Face `mlx-community`（[Qwen3-ASR-1.7B-4bit](https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-4bit) 与 [Qwen3-ASR-0.6B-8bit](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-8bit)）；其他平台的 0.6B 压缩包来自 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)，1.7B ONNX 转换版来自 [thieunv-asilla on Hugging Face](https://huggingface.co/thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8/tree/69eb686fd94a4a865bb5340a3d6ac0d7f1fec0d5)。原始模型权重条款请见 [Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) 与 [Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)。
 
-手动导入本地目录时，仅支持以下两种 sherpa-onnx 目录结构，不支持原始 PyTorch 权重、GGUF、MLX 或单个 ONNX 文件：
+手动导入本地目录时，支持以下三种目录结构（不支持原始 PyTorch 权重、GGUF 或单个 ONNX 文件）：
 
-- **Qwen3-ASR INT8**：需包含 `conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx`，以及含 `vocab.json`、`merges.txt`、`tokenizer_config.json` 的 `tokenizer/` 目录。
+- **Qwen3-ASR MLX**（Apple 芯片 Mac）：需包含 `config.json`（`model_type: "qwen3_asr"`）、`vocab.json`、`merges.txt` 及 `.safetensors` 权重。
+- **Qwen3-ASR INT8 ONNX**：需包含 `conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx`，以及含 `vocab.json`、`merges.txt`、`tokenizer_config.json` 的 `tokenizer/` 目录。
 - **Whisper ONNX**：需包含前缀匹配的 `encoder`、`decoder`（标准或 `.int8.onnx`）以及 `tokens.txt`。
